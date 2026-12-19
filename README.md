@@ -5,10 +5,8 @@ Install by opening `bombsquad-farm.user.js` with Tampermonkey or Greasemonkey en
 
 This script adds a `FARM BUGMONEYS` button to the top bar of every BombSquad window. While it is on, each bomb's puzzle (arithmetic, powers, hex/binary conversion, boolean logic) is solved the moment it appears. Every BombSquad window farms on its own, with its own speed and its own earnings rates.
 
-<!-- Demo: record a GIF of a BombSquad window farming, save it as demo.gif next to this file, and uncomment:
 > ## Demo:
 > ![](demo.gif)
--->
 
 ## Controls
 
