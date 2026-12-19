@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BombSquad: FARM BUGMONEYS
 // @namespace    bombsquad-farm
-// @version      2.68.0
+// @version      2.70.0
 // @description  Adds a FARM BUGMONEYS button to BugOS BombSquad that solves every bomb automatically.
 // @match        https://28awesomebugs.org/bug-os/
 // @match        https://28awesomebugs.org/bug-os/*
@@ -43,7 +43,7 @@
   // MAX+ and MAX-: one big explosion about every second, rising from the bottom
   // edge, each with a shake of the whole BugOS window.
   const BOOMS_AT = (speed) => speed === SPEED_PLUS || speed === SPEED_MINUS;
-  const BIG_BOOM_EVERY_MS = [2200, 3800];
+  const BIG_BOOM_EVERY_MS = [1500, 2800];
   // Each explosion is staged: a slow-motion wind-up, a few impact frames with
   // everything frozen, then the blast itself at full speed.
   const WINDUP_MS = 2200;             // the ease down into slow motion
@@ -75,6 +75,11 @@
   const AFTER_EMBERS = 30;              // slow glowing specks carried up with the smoke
   const AFTER_TOP_SMOKE = 1.1;          // how much thicker the smoke at the top gets after the biggest blast (1.1 = just over double), most of all above it
   const AFTER_TOP_SMOKE_MS = 6500;      // and how long that takes to thin out again
+  const AFTER_CARRY = 0.2;              // the share of the bomb's speed the foot of the smoke keeps (less the higher up, none at the top)
+  const AFTER_CARRY_MAX = 0.22;         // but never more than this, px per ms (for a window of the usual size)
+  const AFTER_CARRY_MS = 700;           // and it is spent over about this long
+  const BOOM_CARRY = 0.22;              // the explosion itself keeps only this share of what the smoke's foot does: a nudge, not a drag
+  const BOOM_STRETCH = 1.7;             // the explosion animation's tail is drawn out to this many times its length, slowing as it goes
   const AFTER_SCORCH_MS = 8000;         // the burn it leaves on the wall behind the belt, fading over this
   const AFTER_SCORCH_ALPHA = 0.6;       // how dark that burn is when fresh
   const AFTER_GLOW_MS = 1200;           // the blast's light on everything dies away over this
@@ -141,7 +146,7 @@
   const DEBUG = true;          // set to false to silence the console
   const log = (...a) => DEBUG && console.log('%c[BSF]', 'color:#7fd4ff;font-weight:bold', ...a);
   const warn = (...a) => DEBUG && console.warn('[BSF]', ...a);
-  log('userscript loaded, v2.68.0', location.href);
+  log('userscript loaded, v2.70.0', location.href);
 
   // ---- Solver -------------------------------------------------------------
   // Returns { answer, submit } (the answer it entered and the control it clicked to
@@ -2295,7 +2300,7 @@
     }
     return (hot === 'pale' ? puffSprites.pale : hot ? puffSprites.hot : puffSprites.cold)[i % 5];
   }
-  function startAftermath(fx, hit, w, h) {
+  function startAftermath(fx, hit, w, h, carry) {
     const rand = (lo, hi) => lo + Math.random() * (hi - lo);
     const k = Math.sqrt((w * h) / (640 * 440));            // everything sized by the play area
     const tall = Math.min(hit.height, h) * 0.78;           // the fireball it stands in for
@@ -2324,7 +2329,7 @@
       const oy = cap ? -tall * 0.68 + Math.sin(a) * r * tall * 0.2 : -Math.random() * tall * 0.6 * Math.max(0.15, 1 - born / 1500);
       after.puffs.push({
         x: hit.x + ox, y: ground + oy - (hit.bh || 0) * 0.55,     // from behind the bombs, clear of the belt
-        vx: ox * 0.00035 + (Math.random() - 0.5) * 0.012 * k, vy: -rand(0.01, 0.03) * k, climb: rand(0.05, 0.1) * k * (cap ? 1.15 : 1),
+        vx: ox * 0.00035 + (Math.random() - 0.5) * 0.012 * k, carry: carry * Math.pow(Math.max(0, 1 - -oy / (tall * 0.75)), 1.5), vy: -rand(0.01, 0.03) * k, climb: rand(0.05, 0.1) * k * (cap ? 1.15 : 1),
         rot: Math.random() * 6.283, spin: (Math.random() - 0.5) * 0.0007,
         size: rand(0.26, 0.44) * wide * (cap ? 1.15 : 0.85), born, lean: (Math.random() - 0.5) * 0.02 * k,
         life: rand(AFTER_SMOKE_MS[0], AFTER_SMOKE_MS[1]) * (0.6 + 0.4 * depth) * (AFTER_SMOKE_LOW + (1 - AFTER_SMOKE_LOW) * Math.min(1, -oy / (tall * 0.75))), sprite: Math.floor(Math.random() * 5), sway: Math.random() * 6.283,
@@ -2452,7 +2457,9 @@
           // (or leaves by the top, into the smoke already hanging there).
           puff.vx += (puff.lean - puff.vx) * (1 - Math.exp(-fdt / 1600));
           puff.vy += (-puff.climb - puff.vy) * (1 - Math.exp(-fdt / 650));
-          puff.x += (puff.vx + Math.sin(a * 0.0013 + puff.sway) * 0.012 * k * Math.min(1, a / 1500)) * fdt;
+          // (What it kept of the bomb's own movement, soon spent.)
+          puff.carry *= Math.exp(-fdt / AFTER_CARRY_MS);
+          puff.x += (puff.carry + puff.vx + Math.sin(a * 0.0013 + puff.sway) * 0.012 * k * Math.min(1, a / 1500)) * fdt;
           puff.y += puff.vy * fdt;
           puff.rot += puff.spin * fdt;
           const t = a / puff.life;
@@ -3069,6 +3076,7 @@
         coolBomb(hit.car);
       }
       fx.list.push({
+        vx: 0,
         x: hit.x,
         y: hit.base + hit.height * BIG_BOOM_BELOW - hit.height / 2,   // its centre: it stands where the bomb did
         age: 0,
@@ -3077,7 +3085,13 @@
         rate: 1 + (SMALL_BLAST_FAST - 1) * (1 - (hit.power === undefined ? 1 : hit.power)),
         behind: Math.random() < BIG_BOOM_BEHIND,           // standing on the belt's top edge, behind it and the bombs
       });
-      startAftermath(fx, hit, w, h);
+      // The bomb was moving: the foot of its smoke keeps some of that, and the
+      // explosion a very little.
+      const scale = Math.sqrt((w * h) / (640 * 440));
+      const moving = hit.riding && st.parade ? st.parade.target || 0 : 0;
+      const carry = Math.max(-AFTER_CARRY_MAX * scale, Math.min(AFTER_CARRY_MAX * scale, moving * AFTER_CARRY));
+      startAftermath(fx, hit, w, h, carry);
+      fx.list[fx.list.length - 1].vx = carry * BOOM_CARRY;
       // Its smoke ends up under the top: more hangs there for a while, most of it above the blast.
       st.smokeSurge = Math.min(AFTER_TOP_SMOKE * 1.5, (st.smokeSurge || 0) + AFTER_TOP_SMOKE * (AFTER_SHORT + (1 - AFTER_SHORT) * (hit.power === undefined ? 1 : hit.power)));
       st.smokeAt = hit.x / w;
@@ -3212,18 +3226,24 @@
     for (let i = list.length - 1; i >= 0; i--) {
       const e = list[i];
       e.age += fdt * (e.rate || 1);
-      const t = e.age / e.life;
-      if (t >= 1) {
+      if (e.vx) {
+        e.x += e.vx * fdt;
+        e.vx *= Math.exp(-fdt / AFTER_CARRY_MS);
+      }
+      // The game's animation, played from its start at its own speed, then
+      // more and more slowly towards its end, fading out over that long tail.
+      const u = e.age / (e.life * BOOM_STRETCH);
+      if (u >= 1) {
         list.splice(i, 1);
         continue;
       }
-      // The game's animation, played from its start at its own speed and
-      // faded out over the last part of this explosion's short life.
+      const t = 1 - Math.pow(1 - u, BOOM_STRETCH);
       let index = 0;
-      const at = e.age % boom.total;
+      const at = (t * e.life) % boom.total;
       while (index < boom.ends.length - 1 && boom.ends[index] <= at) index++;
       const height = (e.width * boom.h) / boom.w;
-      const alpha = t < 0.7 ? 1 : (1 - t) / 0.3;
+      const left = Math.min(1, (1 - t) / 0.5);       // (the second half of the animation, which the slowing makes most of its time on screen)
+      const alpha = left * left * (3 - 2 * left);
       if (e.behind && back) {
         // On the back row's two layers (which meet at the top of the belt
         // area), over its flames, rising from just below the belt's top edge.
