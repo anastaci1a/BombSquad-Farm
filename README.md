@@ -1,7 +1,7 @@
 # BombSquad - FARM BUGMONEYS
 ### A Tampermonkey/Greasemonkey userscript which auto-solves the BombSquad minigame in [BugOS](https://28awesomebugs.org/bug-os/).
 
-Install by opening `bombsquad-farm.user.js` with Tampermonkey or Greasemonkey enabled (or paste it into a new script).
+[Install the userscript](https://raw.githubusercontent.com/anastaci1a/BombSquad-Farm/refs/heads/master/bombsquad-farm.user.js) with Tampermonkey or Greasemonkey enabled.
 
 This script adds a `FARM BUGMONEYS` button to the top bar of every BombSquad window. While it is on, each bomb's puzzle (arithmetic, powers, hex/binary conversion, boolean logic) is solved the moment it appears. Every BombSquad window farms on its own, with its own speed and its own earnings rates.
 
