@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BombSquad: FARM BUGMONEYS
 // @namespace    bombsquad-farm
-// @version      2.40.0
+// @version      2.40.1
 // @description  Adds a FARM BUGMONEYS button to BugOS BombSquad that solves every bomb automatically.
 // @match        https://28awesomebugs.org/bug-os/
 // @match        https://28awesomebugs.org/bug-os/*
@@ -40,11 +40,9 @@
   const INSTANT_SLICE_MS = 16; // how long to run flat out before letting the page breathe
   const STATIONARY_FROM = 100; // from this speed up, the belt and bomb stand still
   const RATE_WINDOW_MS = 300000; // the /min and /hour rates cover this much recent time
-  // Mini explosions drawn over the play area, per second, at particular speeds.
-  const FX_PER_SEC = { 1000: 20, 2000: 20 };   // mini explosions: MAX+ and MAX- only
-  const FX_MAX_ACTIVE = 70;
   // MAX+ and MAX-: one big explosion about every second, rising from the bottom
-  // edge, each with a small shake of the whole BugOS window.
+  // edge, each with a shake of the whole BugOS window.
+  const BOOMS_AT = (speed) => speed === SPEED_PLUS || speed === SPEED_MINUS;
   const BIG_BOOM_EVERY_MS = [600, 1500];
   const BIG_BOOM_HEIGHT = [0.95, 1.5]; // of the window's height: a random size, up to well past the top
   const BIG_BOOM_BELOW = 0.1;          // this much of the picture sits below the bottom edge
@@ -67,10 +65,13 @@
   const FIRE_GROUND = 0.79;            // this far down a frame lines up with the bottom edge; the fire's base (just below) stays out of view
   const FIRE_ACTIVE = 14;              // fires on screen at once, for a play area of the reference size
   const FIRE_LIFE_MS = [1400, 2600];
-  const FIRE_WIDTH_PX = [420, 900];
-  const FIRE_BIGGER_AT_PLUS_MINUS = 1.9;   // MAX+ and MAX-: the fire is this many times the size    // width of a fire's frame at the reference play area (BOOM_REF_AREA); scales with the area like the explosions
+  const FIRE_WIDTH_PX = [420, 900];    // width of a fire's frame at the reference play area (FIRE_REF_AREA)
+  const FIRE_BIGGER_AT_PLUS_MINUS = 1.9;   // MAX+ and MAX-: the fire is this many times the size
+  // The fire keeps the same share of the play area whatever the window size: it
+  // grows or shrinks with the square root of the area, from this area (CSS px).
+  const FIRE_REF_AREA = 520 * 433;
   // Every MAX mode: faint smoke drifting across the top of the window, over the top bar too.
-  const SMOKE_ALPHA = 0.65;            // per layer, at most; three layers overlap
+  const SMOKE_ALPHA = 0.65;            // per layer, at most; the layers overlap
   const SMOKE_DENSER_AT_PLUS_MINUS = 1.7;  // MAX+ and MAX-: the smoke is this many times as dense
   const SMOKE_DEPTH = 0.55;            // how far down the window the smoke layer reaches
   // The order things start in when a MAX mode comes on: fire at once, then the
@@ -88,14 +89,7 @@
   // that address is used instead.
   const BOOM_FILE = 'Fire Burn Sticker by Perfoam.gif';
   const BOOM_FRAME_PX = 480;   // widest a stored frame may be (only the part that gets played is kept)
-  // Explosions keep the same share of the play area whatever the window size:
-  // at this area (below the top bar, in CSS px) they are the size given below,
-  // and they grow or shrink with the square root of the area from there.
-  const BOOM_REF_AREA = 520 * 433;
-  // Explosion width as a share of the bomb picture's width on screen (about 3/4).
-  const BOOM_WIDTH_OF_BOMB = [0.66, 0.84];
-  const BOOM_WIDTH_FALLBACK_PX = 188;
-  const BOOM_PLAY_MS = [650, 1100];
+  const BOOM_PLAY_MS = [650, 1100];   // how long one explosion plays, fading out at the end
   const PAYOUT_PAD_PX = 4;     // side padding of the payout (up-arrow) button
   const PAYOUT_ICON_PX = 10;   // width of its arrow
   const WIN = 50, LOSS = 75;   // dollars per defused / exploded bomb (the game's own values)
@@ -109,7 +103,7 @@
   const DEBUG = true;          // set to false to silence the console
   const log = (...a) => DEBUG && console.log('%c[BSF]', 'color:#7fd4ff;font-weight:bold', ...a);
   const warn = (...a) => DEBUG && console.warn('[BSF]', ...a);
-  log('userscript loaded, v2.40.0', location.href);
+  log('userscript loaded, v2.40.1', location.href);
 
   // ---- Solver -------------------------------------------------------------
   // Returns { answer, submit } (the answer it entered and the control it clicked to
@@ -243,7 +237,7 @@
       smoke: null,
       tint: 0,             // 0..1, eased: strength of the MAX+/MAX- colour wash
       invert: 0,           // 0..1, eased: how far the window's colours are inverted
-      fx: null,            // explosion overlay: { canvas, ctx, list, carry }
+      fx: null,            // effects layer: canvas, explosions, fires and sparks
       mirror: null,
       mirroredPad: null,
     };
@@ -918,7 +912,7 @@
       decoder.close();
     } catch (err) {
       boom.state = 'failed';
-      warn('could not load the game\'s explosion animation; there will be no mini explosions', err);
+      warn('could not load the game\'s explosion animation; there will be no explosions or fire', err);
     }
   }
   // Bombs made after the copy is ready never touch the network at all: when the
@@ -1319,7 +1313,7 @@
     }
   }
 
-  // ---- Mini explosions ---------------------------------------------------------
+  // ---- MAX effects: explosions, fire, sparks, smoke, shake ------------------------
   // Drawn on a canvas laid over everything below the top bar (puzzle area and
   // belt area). The canvas is exactly that box, so nothing spills outside it,
   // and it ignores the mouse. No pictures or sounds are loaded for this.
@@ -1331,7 +1325,7 @@
     canvas.className = 'bsf-fx';
     canvas.style.cssText = 'position:absolute;left:0;top:0;z-index:30;pointer-events:none;display:none';
     floor.appendChild(canvas);
-    st.fx = { canvas, ctx: canvas.getContext('2d'), list: [], carry: 0, sparks: [], sparkCarry: 0, fires: [], fireCarry: 0, w: 0, h: 0 };
+    st.fx = { canvas, ctx: canvas.getContext('2d'), list: [], sparks: [], sparkCarry: 0, fires: [], fireCarry: 0, w: 0, h: 0 };
     return st.fx;
   }
   // Smoke: a few big, soft, slowly drifting puffs in two shades across the top
@@ -1561,7 +1555,7 @@
     updateShake(st, dt);
     // Fetched as soon as farming starts, so it is ready by the time a MAX mode is.
     if (st.farming && boom.state === 'idle') loadBoom();
-    const perSec = st.farming ? FX_PER_SEC[st.speed] || 0 : 0;
+    const booms = st.farming && BOOMS_AT(st.speed);
     // The colour wash fades in and out over the same time as the other fades.
     const tintTarget = st.farming ? TINT_AT(st.speed) : 0;
     const tintStep = Math.min(dt, 100) / TINT_FADE_MS;
@@ -1571,18 +1565,16 @@
     st.heat = Math.max(0, Math.min(1, st.heat + ((heatTarget ? 1 : -1) * Math.min(dt, 34)) / EASE_MS));
     st.heatFor = heatTarget ? st.heatFor + Math.min(dt, 100) : 0;
     updateSmoke(st, dt);
-    if (!perSec) {
+    if (!booms) {
       // Leaving the MAX modes clears the explosions at once rather than letting
       // the last few play out.
       if (st.fx) {
         st.fx.list.length = 0;
-        st.fx.carry = 0;
       }
     }
-    if (!perSec && st.tint <= 0 && st.heat <= 0) {
+    if (!booms && st.tint <= 0 && st.heat <= 0) {
       if (st.fx && st.fx.canvas.style.display !== 'none') {
         st.fx.list.length = 0;
-        st.fx.carry = 0;
         st.fx.fires.length = 0;
         st.fx.fireCarry = 0;
         st.fx.sparks.length = 0;
@@ -1612,11 +1604,10 @@
     }
     canvas.style.display = '';
     if (boom.state === 'idle') loadBoom();
-    const useGif = boom.state === 'ready';
 
     // Only the game's own explosion animation is used; until it has loaded,
     // there are none.
-    if (perSec && useGif) {
+    if (booms && boom.state === 'ready') {
       fx.nextBoom = (fx.nextBoom === undefined ? 300 : fx.nextBoom) - dt;
       if (fx.nextBoom <= 0) {
         fx.nextBoom = BIG_BOOM_EVERY_MS[0] + Math.random() * (BIG_BOOM_EVERY_MS[1] - BIG_BOOM_EVERY_MS[0]);
@@ -1626,7 +1617,6 @@
           y: h + height * BIG_BOOM_BELOW - height / 2,       // its centre: the bottom edge is just out of view
           age: 0,
           life: BOOM_PLAY_MS[0] + Math.random() * (BOOM_PLAY_MS[1] - BOOM_PLAY_MS[0]),
-          gif: true,
           width: (height * boom.w) / boom.h,
         });
         // (A shake still under way is restarted, keeping the window's true place.)
@@ -1653,7 +1643,7 @@
       const meanLife = (FIRE_LIFE_MS[0] + FIRE_LIFE_MS[1]) / 2;
       // Sized by the play area like the explosions, and as many as keep the
       // bottom edge equally covered at any size.
-      const fireScale = Math.sqrt((w * h) / BOOM_REF_AREA) * (tintTarget >= 1 ? FIRE_BIGGER_AT_PLUS_MINUS : 1);
+      const fireScale = Math.sqrt((w * h) / FIRE_REF_AREA) * (tintTarget >= 1 ? FIRE_BIGGER_AT_PLUS_MINUS : 1);
       const wanted = Math.max(4, (FIRE_ACTIVE * w) / (520 * fireScale));
       fx.fireCarry += (wanted / meanLife) * dt;
       // Starting up: put a full row there straight away (it still fades in).
@@ -1707,18 +1697,16 @@
         list.splice(i, 1);
         continue;
       }
-      if (e.gif) {
-        // The game's animation, played from its start at its own speed and
-        // faded out over the last part of this explosion's short life.
-        let index = 0;
-        const at = e.age % boom.total;
-        while (index < boom.ends.length - 1 && boom.ends[index] <= at) index++;
-        const height = (e.width * boom.h) / boom.w;
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.globalAlpha = t < 0.7 ? 1 : (1 - t) / 0.3;
-        ctx.drawImage(boom.frames[index], e.x - e.width / 2, e.y - height / 2, e.width, height);
-        ctx.globalAlpha = 1;
-      }
+      // The game's animation, played from its start at its own speed and
+      // faded out over the last part of this explosion's short life.
+      let index = 0;
+      const at = e.age % boom.total;
+      while (index < boom.ends.length - 1 && boom.ends[index] <= at) index++;
+      const height = (e.width * boom.h) / boom.w;
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = t < 0.7 ? 1 : (1 - t) / 0.3;
+      ctx.drawImage(boom.frames[index], e.x - e.width / 2, e.y - height / 2, e.width, height);
+      ctx.globalAlpha = 1;
     }
     // Sparks: born along the bottom edge, they rise, drift and flicker, slow down
     // and burn out. New ones only appear while a MAX mode is on; the ones
