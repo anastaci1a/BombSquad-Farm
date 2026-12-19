@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BombSquad: FARM BUGMONEYS
 // @namespace    bombsquad-farm
-// @version      2.70.0
+// @version      2.71.0
 // @description  Adds a FARM BUGMONEYS button to BugOS BombSquad that solves every bomb automatically.
 // @match        https://28awesomebugs.org/bug-os/
 // @match        https://28awesomebugs.org/bug-os/*
@@ -146,7 +146,7 @@
   const DEBUG = true;          // set to false to silence the console
   const log = (...a) => DEBUG && console.log('%c[BSF]', 'color:#7fd4ff;font-weight:bold', ...a);
   const warn = (...a) => DEBUG && console.warn('[BSF]', ...a);
-  log('userscript loaded, v2.70.0', location.href);
+  log('userscript loaded, v2.71.0', location.href);
 
   // ---- Solver -------------------------------------------------------------
   // Returns { answer, submit } (the answer it entered and the control it clicked to
@@ -1253,6 +1253,38 @@
     par.cars.push(car);
     return car;
   }
+  // A bomb's copy of the timer is brought up to date in place (only what has
+  // changed is touched) instead of being rebuilt for every bomb on every frame.
+  // Should the game's timer ever be built differently from the copy, the copy
+  // is simply replaced, as before.
+  function timerLook(timer) {
+    const parts = timer.getElementsByTagName('*');
+    const look = { parts, classes: new Array(parts.length), styles: new Array(parts.length), text: timer.textContent };
+    for (let i = 0; i < parts.length; i++) {
+      look.classes[i] = parts[i].className;
+      look.styles[i] = parts[i].getAttribute('style');
+    }
+    return look;
+  }
+  function syncTimer(timer, car, look) {
+    const have = car.timer && car.timer.getElementsByTagName('*');
+    if (!have || have.length !== look.parts.length || car.timer.textContent !== look.text) {
+      const copy = timer.cloneNode(true);
+      if (car.timer) car.timer.replaceWith(copy);
+      else car.el.appendChild(copy);
+      car.timer = copy;
+      return;
+    }
+    if (car.timer.className !== timer.className) car.timer.className = timer.className;
+    for (let i = 0; i < have.length; i++) {
+      const el = have[i];
+      if (el.className !== look.classes[i]) el.className = look.classes[i];
+      if (el.getAttribute('style') !== look.styles[i]) {
+        if (look.styles[i] === null) el.removeAttribute('style');
+        else el.setAttribute('style', look.styles[i]);
+      }
+    }
+  }
   function updateParade(st, now, dt) {
     const want = st.farming && st.speed >= STATIONARY_FROM;
     let par = st.parade;
@@ -1375,14 +1407,10 @@
 
     // The latest bomb timer, copied onto every bomb while a MAX mode is running.
     const timer = want && st.lookTick ? st.game.querySelector(`${REAL_SLOT} .bos-bombsquad-timer-pad`) : null;
+    let look = null;
     for (const car of par.cars) {
       car.el.style.transform = `translate(${car.x.toFixed(2)}px)`;
-      if (timer) {
-        const copy = timer.cloneNode(true);
-        if (car.timer) car.timer.replaceWith(copy);
-        else car.el.appendChild(copy);
-        car.timer = copy;
-      }
+      if (timer && !car.hold) syncTimer(timer, car, look || (look = timerLook(timer)));
     }
     const beltShift = (((par.beltX % par.tile) + par.tile) % par.tile) - par.tile;
     par.belt.style.transform = `translate(${beltShift.toFixed(2)}px)`;
@@ -1617,7 +1645,7 @@
         }
         return sum / weight;
       };
-      smokeTextures = [95, 185].map((grey) => {
+      smokeTextures = [95].map((grey) => {
         const c = document.createElement('canvas');
         c.width = W;
         c.height = H;
@@ -1637,7 +1665,7 @@
         return c;
       });
     }
-    return smokeTextures[dark ? 0 : 1];
+    return smokeTextures[0];
   }
   function updateSmoke(st, dt) {
     let sm = st.smoke;
@@ -1909,6 +1937,18 @@
       bay.insertBefore(canvas, bay.firstChild);
       back = fx.back = { canvas, ctx: canvas.getContext('2d'), w: 0, h: 0, dpr: 0 };
     }
+    // Measuring where everything is makes the browser lay the page out there
+    // and then; so it is done when the play area changes size, and otherwise
+    // only a couple of times a second.
+    const geoKey = `${fx.w}|${fx.h}|${window.devicePixelRatio || 1}`;
+    back.geoAge = (back.geoAge || 0) + 1;
+    if (back.geoKey === geoKey && back.geoAge < 30 && back.upper && back.upper.isConnected) {
+      back.canvas.style.display = '';
+      back.upper.style.display = '';
+      return back.h > 0 ? back : null;
+    }
+    back.geoKey = geoKey;
+    back.geoAge = 0;
     const w = bay.clientWidth;
     const bayZoom = bay.getBoundingClientRect().width / (bay.offsetWidth || 1) || 1;
     const h = Math.max(0, Math.round((belt.getBoundingClientRect().top - bay.getBoundingClientRect().top) / bayZoom - bay.clientTop));
@@ -1950,6 +1990,7 @@
   // ---- The staged explosion ------------------------------------------------------
   const calmImpacts = !IMPACT_FLASH || (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches);
   function coolBomb(car) {
+    if (car) car.hold = false;
     if (!car || !car.img) return;
     car.el.style.scale = '';
     car.el.style.translate = '';
@@ -2297,8 +2338,17 @@
         return c;
       });
       puffSprites = { cold: make(null), hot: make('rgba(255,120,30,0.8)'), pale: make('rgba(196,190,186,0.72)') };
+      // The same puffs darkened to soot, once, for the scorch marks.
+      puffSprites.soot = puffSprites.cold.map((cold) => {
+        const c = document.createElement('canvas');
+        c.width = c.height = 128;
+        const g = c.getContext('2d');
+        g.filter = 'brightness(0.25)';
+        g.drawImage(cold, 0, 0);
+        return c;
+      });
     }
-    return (hot === 'pale' ? puffSprites.pale : hot ? puffSprites.hot : puffSprites.cold)[i % 5];
+    return (puffSprites[hot] || (hot ? puffSprites.hot : puffSprites.cold))[i % 5];
   }
   function startAftermath(fx, hit, w, h, carry) {
     const rand = (lo, hi) => lo + Math.random() * (hi - lo);
@@ -2412,8 +2462,7 @@
           bctx.globalCompositeOperation = 'source-over';
         }
         bctx.globalAlpha = alpha;
-        bctx.filter = 'brightness(0.25)';
-        bctx.drawImage(puffSprite(mark.sprite, false), -mark.size / 2, -mark.size / 2, mark.size, mark.size);
+        bctx.drawImage(puffSprite(mark.sprite, 'soot'), -mark.size / 2, -mark.size / 2, mark.size, mark.size);
         bctx.restore();
       }
     }
@@ -2760,7 +2809,6 @@
     // The camera closes in on the bomb and stays with it (see updateCam, which
     // does the moving, softly).
     const originX = Math.max(0, Math.min(w, hit.x));
-    const windupTotal = hit.ms + WINDUP_HOLD_MS;
     if (hit.phase === 'windup') {
       // It closes in on the slowed clock: quickly while things still move
       // quickly, then ever more slowly, in step with everything else.
@@ -2794,6 +2842,7 @@
         coolBomb(hit.car);
         hit.car = car;
       }
+      if (car) car.hold = true;                      // (its countdown is its own for now: see syncTimer)
       // Its countdown has come loose from the others': every digit a new
       // random one each frame, which the slow motion lets you see happen.
       hit.scramble += dt * st.slow;
