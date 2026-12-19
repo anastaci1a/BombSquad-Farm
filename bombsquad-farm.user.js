@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BombSquad: FARM BUGMONEYS
 // @namespace    bombsquad-farm
-// @version      2.71.0
+// @version      2.133.0
 // @description  Adds a FARM BUGMONEYS button to BugOS BombSquad that solves every bomb automatically.
 // @match        https://28awesomebugs.org/bug-os/
 // @match        https://28awesomebugs.org/bug-os/*
@@ -15,6 +15,68 @@
   'use strict';
   if (window.__bombsquadFarm) return;
   window.__bombsquadFarm = true;
+  // For finding out which effect a slow machine is choking on: from the
+  // console, bsfSkip('lens') (or several: bsfSkip('lens', 'blur')) leaves
+  // those out from then on; bsfSkip() puts everything back. The names:
+  //   lens    the fisheye over the whole window while the camera is in
+  //   blur    the soft focus on the question panel
+  //   tilt    the belt lying back like a floor
+  //   turn    the bombs either side angling away
+  //   glow    the heat on the bomb about to go
+  //   impact  the whole-window colour treatments of the impact frames
+  //   front   the fire in front of the lens
+  //   smoke   the smoke at the top
+  const skipping = new Set();
+  window.bsfSkip = (...names) => {
+    skipping.clear();
+    for (const name of names) skipping.add(String(name));
+    console.log('[BSF] leaving out:', [...skipping].join(', ') || 'nothing');
+  };
+  // bsfProbe() in the console measures what each of those costs on this
+  // machine: it leaves them out one at a time, for `seconds` each (20 unless
+  // told otherwise), timing the pictures with the camera out and with it in,
+  // and prints the lot. ('canvases': every layer this script draws, hidden
+  // but still drawn, which tells drawing them from showing them.) Leave a
+  // MAX+ window as it is normally used until it reports.
+  const PROBE_PARTS = ['nothing', 'lens', 'blur', 'tilt', 'turn', 'glow', 'impact', 'front', 'smoke', 'canvases'];
+  let probe = null;
+  function probeStep(now) {
+    const part = PROBE_PARTS[probe.at];
+    skipping.clear();
+    if (part !== 'nothing' && part !== 'canvases') skipping.add(part);
+    probe.hide.textContent = part === 'canvases' ? 'canvas[class^="bsf-"]{visibility:hidden !important}' : '';
+    probe.until = now + probe.ms;
+    probe.settle = now + 1500;                       // (the change itself is not timed)
+    probe.got = { out: { n: 0, sum: 0, worst: 0 }, in: { n: 0, sum: 0, worst: 0 } };
+    console.log(`[BSF] probe ${probe.at + 1}/${PROBE_PARTS.length}: without ${part}...`);
+  }
+  function probeFrame(raw, now, camIn) {
+    if (!probe.until) probeStep(now);
+    if (now > probe.settle && raw < 1000) {
+      const got = probe.got[camIn ? 'in' : 'out'];
+      got.n++;
+      got.sum += raw;
+      got.worst = Math.max(got.worst, raw);
+    }
+    if (now < probe.until) return;
+    probe.rows.push({ part: PROBE_PARTS[probe.at], ...probe.got });
+    if (++probe.at < PROBE_PARTS.length) return probeStep(now);
+    const rows = probe.rows;
+    probe.hide.remove();
+    probe = null;
+    skipping.clear();
+    const say = (got) => (got.n ? `${(got.sum / got.n).toFixed(1)} ms (worst ${got.worst.toFixed(0)}, ${got.n} pictures)` : 'not seen');
+    console.log('[BSF] probe done. Time per picture, leaving out one thing at a time (lower = that thing is costly):\n' +
+      rows.map((row) => `  without ${row.part.padEnd(9)} camera out: ${say(row.out)};  camera in: ${say(row.in)}`).join('\n') +
+      `\n  window ${window.innerWidth}x${window.innerHeight} at ${window.devicePixelRatio || 1}x`);
+  }
+  window.bsfProbe = (seconds) => {
+    if (probe) return console.log('[BSF] probe already running');
+    const hide = document.createElement('style');
+    document.head.appendChild(hide);
+    probe = { at: 0, ms: Math.max(5, Number(seconds) || 20) * 1000, until: 0, rows: [], hide };
+    console.log(`[BSF] probe started: about ${Math.round((probe.ms * PROBE_PARTS.length) / 60000)} min. Keep a MAX+ window running as usual.`);
+  };
 
   // ---- Tunables -----------------------------------------------------------
   const ANSWER_DELAY_MS = 0;   // extra wait before answering each bomb
@@ -28,7 +90,11 @@
   const PARADE_HANDOVER_MS = 8000; // longest wait for the game's next bomb after the MAX belt clears
   const INVERT_EASE_MS = 500;  // how long the MAX- colour inversion takes to fade in or out
   const PARADE_TURN_MS = 400;  // how long the MAX belt takes to change direction or speed
-  const PARADE_SPEED = 10;     // the MAX belt runs at this many times the game's belt speed
+  // The MAX belt's speed, in bomb-lengths a second: the same whatever the
+  // size of the window. (The game's own belt is faster the wider the window,
+  // having further to bring each bomb in the same time; ten times that, in a
+  // window four bombs wide, is 18.75; this is eight tenths of that.)
+  const PARADE_BOMBS_PER_SEC = 15;
   const MINUS_BOMB_MS = 500;   // at MAX-, how long each bomb is failed before a new one is fetched
   const SPEED_LABELS = { 100: 'MAX', 1000: 'MAX+', 2000: 'MAX-' }; // shown instead of "100x"
   const speedLabel = (v) => SPEED_LABELS[v] || v + 'x';
@@ -37,7 +103,7 @@
   const SPEED_LOOK = { 100: { gap: 360 }, 1000: { gap: 360 }, 2000: { gap: 360 } };
   const HIDE_SHUTTERS_FROM = 10; // from this speed up, the shutters are hidden
   const INSTANT_FROM = 100;    // from this speed up, the game's waits are skipped entirely
-  const INSTANT_SLICE_MS = 16; // how long to run flat out before letting the page breathe
+  const INSTANT_SLICE_MS = 4;  // how long to run flat out before letting the page breathe (and draw: longer, and every picture waits for it)
   const STATIONARY_FROM = 100; // from this speed up, the belt and bomb stand still
   const RATE_WINDOW_MS = 300000; // the /min and /hour rates cover this much recent time
   // MAX+ and MAX-: one big explosion about every second, rising from the bottom
@@ -52,24 +118,141 @@
   const WINDUP_ZOOM = 1.4;           // the view pushes in this far towards the blast
   const WINDUP_DARKEN = 0.5;           // how dark the edges get
   const CAM_SMOOTH_MS = 180;           // how softly the camera moves (larger = lazier)
+  // It has weight: however far or suddenly what it is following moves, it
+  // never speeds up or slows down harder than this, and the push it is given
+  // builds and lets go gradually (see updateCam).
+  // (What somebody with a camera in their hands can do: taking the picture
+  // as some 40 degrees across, about 160 degrees a second, per second, which
+  // is a firm, deliberate pan and well short of a whip.)
+  const CAM_ACCEL = 4;                 // across the picture: window widths per second, per second
+  const CAM_ACCEL_ZOOM = 5;            // the push-in: times per second, per second
+  const CAM_PUSH_MS = 15;              // how gradually a push comes on
   const WINDUP_SHORT = 0.45;           // the share of WINDUP_MS a bomb gets when it blows just after coming into view (the full time for one that rides right across)
   const WINDUP_SHORT_ZOOM = 0.4;       // the share of the push-in a blast with the shortest build gets
-  const AFTER_SHORT = 0.5;             // and the share of the aftermath (smoke, pieces, sparks, scorch) it leaves
+  const AFTER_SHORT = 0.5;             // and the share of the aftermath (smoke, pieces, sparks, the burn on the wall) it leaves
   const SMALL_BLAST_FAST = 1.7;        // the smallest blast and what it leaves play out this many times faster than the biggest
   const WINDUP_CURVE = 7;              // how early the speed is shed: higher = the bomb that blows is nearer when it starts, and in view for more of it
   const WINDUP_HUSH_MS = 460;           // the breath drawn in at the end: the build-up crests and rolls over into a tightening, then a beat of stillness
+  const WINDUP_HUSH_SLOW = 0.15;       // how much of the slow motion's speed is left by the end of that breath (1 = no slower for it)
   const WINDUP_STILL_MS = 60;          // that beat
-  const CAM_WANDER_PX = 9;             // how far the camera drifts off the bomb on its own, as a hand-held one would
+  // Depth, while the camera is in close. The scene is not one flat sheet:
+  // everything in it stands at a distance of its own, and all of it is seen
+  // through one camera. At rest that camera is infinitely far off with an
+  // infinitely long lens, which is the flat view the game draws. For a blast
+  // it comes in to CAM_NEAR_PX from the bombs while its lens widens just
+  // enough to give the bombs the size the push-in calls for (a dolly zoom):
+  // so whatever is behind the bombs shrinks towards the point the camera is
+  // looking at (the middle of the picture), whatever is in front of them
+  // swells, each by exactly what its distance makes it, and all of it slides
+  // against the rest as the camera follows the bomb. Focus stays on the bombs; the blur on everything else
+  // is its distance's too. Distances are in px behind the bombs (in front of
+  // them: negative).
+  const CAM_NEAR_PX = 500;             // how close the camera comes to the bombs (smaller = more violent perspective)
+  const CAM_APPROACH = 1.1;            // how late in the push-in it does most of its coming closer (1 = evenly)
+  // The back wall, with the panel that has the question on it: just far enough
+  // off that the push-in leaves it the size it was (the wall comes up over it).
+  const DEPTH_FAR_PX = (WINDUP_ZOOM - 1) * CAM_NEAR_PX;
+  const DEPTH_BACK_PX = 45;            // the fire and smoke just behind the bombs
+  const DEPTH_FRONT_PX = -120;         // the fire along the bottom edge, in front of the bombs, and the sparks rising from it
+  const DEPTH_NEAR_PX = -215;          // ... and the part of both that is nearer still, right in front of the lens
+  const NEAR_SHARE = 0.3;              // how much of that fire and of those sparks is in the nearer part
+  // The top bar hangs at the distance at which the push-in and the widening
+  // lens cancel out: at full push-in it is seen exactly the size it is at
+  // rest (and on the way there within half a percent of it, never smaller).
+  const DEPTH_TOPBAR_PX = (WINDUP_ZOOM - 1) * CAM_NEAR_PX;
+  // That wide a lens bends the picture, too (barrel distortion: what is in
+  // front of it bulges towards you and straight edges bow outwards). It is
+  // centred on the row of bombs. How much, at full push-in: there, things are
+  // magnified by 1 / (1 - this). 0 = none (it is the costliest part of the
+  // look: one filter over the whole window).
+  // How much is drawn. A layer of effects is never drawn with more pixels
+  // than this, however big the window (a full-screen window has six times
+  // the pixels of a small one, and there are a dozen such layers); what is
+  // soft or out of focus anyway gets far fewer, and is not blurred besides:
+  // drawn small and shown big, it is soft already.
+  const RES_SHARP_PX = 0.8e6;          // the blasts, sparks, impact frames, the fire behind the bombs
+  const RES_SOFT_PX = 0.26e6;          // the fire in front of the lens, the burn on the wall
+  const RES_SMOKE_PX = 0.13e6;         // each sheet of the smoke at the top
+  const RES_FRONT_MOST = 0.7;          // the fire in front is never drawn finer than this (pixels per CSS pixel), nor ...
+  const RES_NEAREST_MOST = 0.45;       // ... the part of it right by the lens than this
+  // The effects cost what they are allowed to cost, whatever the size of the
+  // window: the script times its own drawing and the pace the pictures come
+  // at, and moves along these steps (each a share of the budgets above: how
+  // finely things are drawn, never how many of them there are) until both
+  // are within bounds; and back up, cautiously, when there is room to spare.
+  const QUALITY_STEPS = [1, 0.8, 0.64, 0.5, 0.4, 0.32, 0.25, 0.2];
+  const FRAME_WORK_MS = 4.5;           // what the script may spend on one picture, on average
+  const FRAME_LATE = 1.3;              // ... and how much slower than the screen the pictures may come
+  const FRAME_MIN_MS = 13;             // nothing is drawn more often than this (a 144 Hz screen gets every other frame)
+  const PACE_REPORT_MS = 10000;        // with the effects on, how often the console is told how drawing is keeping up (0 = never)
+  let qualityAt = 0;
+  let quality = 1;
+  let renderLevel = 0;                 // (how far the effects have been coarsened: 0, 1 or 2)
+  function resFor(w, h, budget, most) {
+    const fits = Math.sqrt((budget * quality) / Math.max(1, w * h));
+    return Math.round(Math.min(window.devicePixelRatio || 1, fits, most || 9) * 100) / 100;
+  }
+  const LENS_BULGE = 0.11;
+  const LENS_BULGE_SIDE = 0.45;        // how much of that bend there is sideways (1 = as much as up and down)
+  const LENS_CENTRE_Y = 0.78;          // how far down the picture its centre is: where the camera holds the bombs
+  // Focus stays on the bombs, and what is nearer or further is out of focus by
+  // what a real lens of this opening would make it: in proportion to how far
+  // it is from the bombs, over how far it is from the camera, and to how big
+  // the picture is drawn. So nothing is soft with the camera far off, things
+  // behind the bombs go soft gently, and things in front of them faster and
+  // faster the nearer the lens they are.
+  const LENS_OPENING_PX = 11;          // how wide the lens's opening is (0 = everything sharp)
+  // The belt is a floor: a surface lying back from the picture by this many
+  // degrees, of which the flat view shows only the foreshortened height. Seen
+  // from close by it is what it is: its far edge further off and smaller,
+  // its near edge nearer and bigger. (No amount is chosen: it follows from
+  // the camera's distance.)
+  const BELT_LIE_DEG = 66;
+  // The wall behind the belt is concrete. From where the game is played it
+  // is too far off to make anything out: flat grey. As the camera comes in,
+  // what it is made of comes into view, the big things first (the mottling
+  // and stains of it), then, close to, the fine ones (its grain, its pores,
+  // hairline cracks).
+  const CONCRETE = 0.9;                // how strong all that is with the camera right in (0 = the wall stays flat grey)
+  const CONCRETE_COARSE_PX = 430;      // the size of one repeat of the big things
+  const CONCRETE_FINE_PX = 330;        // ... and of the fine ones
+  const AFTERIMAGE_MS = [40, 85, 135, 190];  // the bomb's afterimages: where it was in the picture this long ago
+  const AFTERIMAGE_REACH = 0.3;        // ... none further from it than this (against its length)
+  const BOMB_SHIVER = 0.02;            // how far the bomb about to go shakes, at most, against its own length
+  const BACK_FIRE_PAD = 0.14;          // how far past the window's sides the fire behind the bombs carries on (against its width)
+  const BELT_SHADE = 0.5;              // how much darker its far edge gets with the camera in (0 = no shading)
+  const DEPTH_BOMB_TURN = 0.55;        // bombs off to the side of the camera are seen from that side: how much of that angle they turn by
+  const DEPTH_SHADOW = 0.75;           // how dark the shadow each bomb casts on the belt is
+  // The smoke under the top hangs in several overlapping sheets, one behind
+  // another from the back wall to right in front of the lens, and none of
+  // them is flat: each is buckled by a large, slow-rolling unevenness of its
+  // own, which brings parts of it forward and pushes parts of it back, so
+  // that the sheets reach into one another and the smoke fills the room. Far
+  // smoke is finer and busier, slower and paler; near smoke is big soft
+  // billows. at: how far behind the bombs the sheet hangs; cover: how much
+  // smoke is in it (1 = as much as a single sheet holding all of
+  // SMOKE_PUFFS); grain: the size of its puffs; pace: how fast it drifts;
+  // pale: how much of it is pale rather than dark.
+  const SMOKE_SHEETS = [
+    { at: 350, cover: 0.48, grain: 0.5, pace: 0.45, pale: 0.82 },
+    { at: 280, cover: 0.4, grain: 0.68, pace: 0.65, pale: 0.72 },
+    { at: 50, cover: 0.29, grain: 1, pace: 1, pale: 0.6 },
+    { at: -110, cover: 0.17, grain: 1.45, pace: 1.5, pale: 0.5 },
+  ];
+  const SMOKE_SOFT = 1;                // how much of the lens's softness the smoke takes on with depth (0 = none)
+  const SMOKE_BUCKLE_PX = 100;         // how far forward and back a sheet's unevenness carries it
+  const SMOKE_BUCKLE_SPAN = 0.75;      // how big its swells are (in window widths)
+  const CAM_WANDER_PX = 9;             // how far the camera drifts off the bomb on its own, as a hand-held one would (in a window 640 px wide)
   const CAM_LAG_MS = 160;              // how far it gets ahead of or behind the bomb's movement, in time
   const IMPACT_FRAME_MS = 45;          // how long each of the five impact frames is held
   const IMPACT_KICK = 0.6;             // the window's jump on each impact frame, as a share of SHAKE_PX
   const IMPACT_FLASH = true;           // false: no black/white flash frames (also off when the system asks for reduced motion)
   const RELEASE_MS = 480;              // white flash, shockwave ring, and time catching up
   // What the blast leaves behind, once the game's own animation has played.
-  const AFTER_SMOKE_MS = [2800, 4600];  // how long each puff of its smoke hangs about
-  const AFTER_SMOKE_PUFFS = 28;         // puffs in the column and the cap
+  const AFTER_SMOKE_MS = [3000, 5000];  // how long each puff of its smoke hangs about
+  const AFTER_SMOKE_PUFFS = 44;         // puffs in the column and the cap
   const AFTER_SMOKE_LOW = 0.45;         // the share of that time the puffs lowest in the column get: it clears from the bottom up
-  const AFTER_SMOKE_ALPHA = 0.85;       // how solid the smoke is at its thickest
+  const AFTER_SMOKE_ALPHA = 0.95;       // how solid the smoke is at its thickest
   const AFTER_SHRAPNEL = [10, 15];      // pieces of the bomb thrown out
   const AFTER_SPARK_JETS = [4, 7];      // sparks leave in a few jets rather than evenly all round
   const AFTER_EMBERS = 30;              // slow glowing specks carried up with the smoke
@@ -79,9 +262,33 @@
   const AFTER_CARRY_MAX = 0.22;         // but never more than this, px per ms (for a window of the usual size)
   const AFTER_CARRY_MS = 700;           // and it is spent over about this long
   const BOOM_CARRY = 0.22;              // the explosion itself keeps only this share of what the smoke's foot does: a nudge, not a drag
+  // The staged blast's fireball does not just fade: it is eaten away. Holes
+  // open in it and spread, ragged, until nothing is left; and in each hole,
+  // as it opens, is a puff of smoke, still glowing, that cools to soot and
+  // goes up with the rest. Some of that smoke, once it is up under the top,
+  // stays: it joins the smoke hanging there, at one depth or another.
+  const BOOM_HOLES = 15;                // how many places the fireball tears open in
+  const BOOM_TEAR_FROM = 0.3;           // how far through its animation the first of them opens (0..1)
+  const BOOM_GONE_BY = 0.84;            // ... and by when nothing is left of it (so the animation's own last puff is never seen)
+  // And what was hanging there is blown aside by what comes up: for a few
+  // seconds the smoke above the blast is pushed out to either side and up,
+  // rolling, and the new smoke fills the gap.
+  const SMOKE_GUST_PX = 170;            // how fast it is pushed aside at the strongest, px per second
+  const SMOKE_GUST_MS = 1800;           // how long the push takes to die away
+  const AFTER_JOIN_PUFFS = 18;          // at most this many puffs of a blast's smoke join the smoke under the top
+  const AFTER_JOIN_S = [4, 7.5];         // how long those hang about there, seconds
   const BOOM_STRETCH = 1.7;             // the explosion animation's tail is drawn out to this many times its length, slowing as it goes
-  const AFTER_SCORCH_MS = 8000;         // the burn it leaves on the wall behind the belt, fading over this
-  const AFTER_SCORCH_ALPHA = 0.6;       // how dark that burn is when fresh
+  // What the blast leaves on the wall behind the belt (the nearest thing to
+  // it): a burn, made afresh for each blast. Soot thickest where the bomb
+  // was, streaks thrown out from there, spatter, licks of soot going up, a
+  // brown stain of heat around it all. It glows a moment, then fades.
+  const CHAR_MS = 9000;                 // it is gone after this long
+  const CHAR_ALPHA = 1;                 // how dark it is when fresh
+  const CHAR_SIZE = 0.95;               // how wide it is, against the height of the explosion that made it
+  const CHAR_SQUASH = 0.52;             // how tall it is against its width (it spreads along the wall more than up it)
+  const CHAR_HEIGHT = 0.5;              // how far down the wall its middle is (so that it shows over the bombs)
+  const CHAR_CENTRE = 0.56;             // how far down its picture its middle is (soot goes up, so there is more of it above)
+  const CHAR_MAX = 3;                   // no more than this many at once
   const AFTER_GLOW_MS = 1200;           // the blast's light on everything dies away over this
   const RELEASE_FAST = 1.6;            // for a moment after the blast things run this fast
   const SLOW_LOOK_MS = 17;             // the numbers and puzzles normally change every frame; slowed, this stretches by exactly the slowdown
@@ -96,7 +303,8 @@
   const TINT_COLOR = '255, 56, 16';
   const TINT_ALPHA = 0.3;
   const TINT_FADE_MS = 1200; // the wash takes a little while to come and go
-  const TINT_TOPBAR = 0.5;   // the top bar gets this share of the play area's wash
+  const BAR_ON_TOP = true;   // the top bar stands over every effect, so that nothing can ever hide it (false: smoke and fire drift faintly across it)
+  const BAR_CLEAR = 0.72;    // how much of whatever drifts or burns in front of the top bar is taken away there, so it can always be read (0..1)
   // Every MAX mode: fire along the bottom of the play area. It is the later part
   // of the game's own explosion animation (once the blast is over, it shows the
   // ground burning), played in short overlapping stretches that fade in and out.
@@ -124,7 +332,12 @@
   const SMOKE_BUILD_MS = 7000;         // it collects at the top first and slowly thickens and spreads downwards
   // Every MAX mode: little sparks that fly up from the bottom of the play area.
   const SPARKS_PER_SEC = 180;  // for a play area 640 px wide; scales with the width
-  const SPARKS_MAX = 700;
+  const SPARKS_MAX = 1400;
+  const SPARK_DEPTH_PX = [-215, 60];   // each spark is somewhere between this far in front of the bombs and this far behind them
+  const SPARK_USUAL_PX = 2.3;          // a spark this size rises at the usual speed; smaller ones faster, bigger ones slower
+  const SPARKS_TINY = 520;             // how many of the smallest sparks there are with the camera in (for a play area 640 px wide)
+  const SPARK_TINY_PX = [0.3, 1.1];    // their sizes
+  const SPARK_FAR_PX = 2.1;            // an ordinary spark smaller than this is not made out either, from where the game is played
   // Share of the full wash at each speed: plain MAX gets only a slight one.
   const TINT_AT = (speed) => (speed === SPEED_PLUS || speed === SPEED_MINUS ? 1 : speed >= STATIONARY_FROM ? 0.2 : 0);
   // The game's own explosion animation, which sits in the same folder as the bomb
@@ -146,7 +359,7 @@
   const DEBUG = true;          // set to false to silence the console
   const log = (...a) => DEBUG && console.log('%c[BSF]', 'color:#7fd4ff;font-weight:bold', ...a);
   const warn = (...a) => DEBUG && console.warn('[BSF]', ...a);
-  log('userscript loaded, v2.71.0', location.href);
+  log('userscript loaded, v2.133.0', location.href);
 
   // ---- Solver -------------------------------------------------------------
   // Returns { answer, submit } (the answer it entered and the control it clicked to
@@ -288,6 +501,11 @@
       fxZoom: 1,
       shakeZoom: 1,
       lookWas: '',
+      camCar: null,
+      camU: 0,
+      camOff: 0,
+      lens: null,
+      depth: null,
       heatFor: 0,          // ms the MAX look has been on (0 when off)
       heat: 0,             // 0..1, eased: fire, sparks and smoke of the MAX modes
       smoke: null,
@@ -1248,8 +1466,16 @@
     img.height = 250;
     img.draggable = false;
     el.appendChild(img);
+    // Its shadow on the belt, seen only while the camera is in close (see applyDepth).
+    const shade = document.createElement('div');
+    shade.className = 'bsf-shadow';
+    shade.style.cssText = 'position:absolute;z-index:-1;pointer-events:none;border-radius:50%;opacity:var(--bsf-depth,0);' +
+      `background:radial-gradient(ellipse at center, rgba(0,0,0,${DEPTH_SHADOW}) 0%, rgba(0,0,0,${(DEPTH_SHADOW * 0.4).toFixed(2)}) 45%, rgba(0,0,0,0) 72%)`;
+    if (par.shade) Object.assign(shade.style, par.shade);
+    else shade.style.display = 'none';
+    el.appendChild(shade);
     par.slot.appendChild(el);
-    const car = { x, el, img };
+    const car = { x, el, img, shade };
     par.cars.push(car);
     return car;
   }
@@ -1354,8 +1580,9 @@
     }
     par.wasWant = want;
     // Riding off after a MAX mode, the bombs keep pace with the speed now chosen.
-    const factor = want ? PARADE_SPEED : st.farming ? st.speed : 1;
-    const target = par.dir * par.speed * factor;
+    const target = want && par.spacing
+      ? (par.dir * PARADE_BOMBS_PER_SEC * par.spacing) / 1000
+      : par.dir * par.speed * (st.farming ? st.speed : 1);
     if (!par.cars.length && want) {
       par.v = par.dir * par.speed;                   // a fresh start: at normal belt speed, easing up from there
       par.target = undefined;
@@ -1406,14 +1633,31 @@
     }
 
     // The latest bomb timer, copied onto every bomb while a MAX mode is running.
-    const timer = want && st.lookTick ? st.game.querySelector(`${REAL_SLOT} .bos-bombsquad-timer-pad`) : null;
+    // (A bomb that has only just come onto the belt has none yet: it gets one
+    // straight away, from the game's or failing that from a neighbour, and
+    // does not wait its turn. It may be the one picked to blow next.)
+    const bare = want && par.cars.some((car) => !car.timer);
+    const dressed = bare && par.cars.find((car) => car.timer && !car.hold);
+    const timer = want && (st.lookTick || bare)
+      ? st.game.querySelector(`${REAL_SLOT} .bos-bombsquad-timer-pad`) || (dressed ? dressed.timer : null) : null;
     let look = null;
+    if (st.camCar !== null && st.camCar !== undefined) st.camCar += par.step || 0;
+    const lean = st.camU > 1e-5 && st.camCar !== null && st.camCar !== undefined ? st.camU : 0;
     for (const car of par.cars) {
-      car.el.style.transform = `translate(${car.x.toFixed(2)}px)`;
-      if (timer && !car.hold) syncTimer(timer, car, look || (look = timerLook(timer)));
+      // (Seen from close, the bombs either side of the one in front of the
+      // lens angle away from it; that one faces it squarely.)
+      const side = lean && !skipping.has('turn') ? Math.max(-32, Math.min(32, DEPTH_BOMB_TURN * Math.atan((car.x - st.camCar - (st.camOff || 0)) * lean) * 57.2958)) : 0;
+      // (The swelling and shaking of the one about to go is done here, after
+      // it has been put in its place on the belt: swelling it first would
+      // swell its distance along the belt with it, and carry it sideways.)
+      const ride = car.ride;
+      car.el.style.transform = `translate(${(car.x + (ride ? ride.x : 0)).toFixed(2)}px${ride ? `, ${ride.y.toFixed(2)}px` : ''})` +
+        (Math.abs(side) > 0.02 ? ` perspective(${(1 / lean).toFixed(0)}px) rotateY(${side.toFixed(2)}deg)` : '') +
+        (ride && ride.scale !== 1 ? ` scale(${ride.scale.toFixed(3)})` : '');
+      if (timer && (car.timer ? st.lookTick && !car.hold && timer !== car.timer : true)) syncTimer(timer, car, look || (look = timerLook(timer)));
     }
     const beltShift = (((par.beltX % par.tile) + par.tile) % par.tile) - par.tile;
-    par.belt.style.transform = `translate(${beltShift.toFixed(2)}px)`;
+    par.belt.style.transform = `${st.beltTilt ? st.beltTilt + ' ' : ''}translate(${beltShift.toFixed(2)}px)`;
     if (!par.showing) {
       par.showing = true;
       par.slot.style.display = 'block';
@@ -1605,7 +1849,7 @@
     canvas.className = 'bsf-fx';
     canvas.style.cssText = 'position:absolute;left:0;top:0;z-index:30;pointer-events:none;display:none';
     floor.appendChild(canvas);
-    st.fx = { canvas, ctx: canvas.getContext('2d'), list: [], sparks: [], sparkCarry: 0, frontFire: { fires: [], carry: 0 }, backFire: { fires: [], carry: 0 }, back: null, w: 0, h: 0 };
+    st.fx = { canvas, ctx: canvas.getContext('2d'), list: [], sparks: [], sparkCarry: 0, frontFire: { fires: [], carry: 0 }, nearFire: { fires: [], carry: 0 }, backFire: { fires: [], carry: 0 }, back: null, w: 0, h: 0 };
     return st.fx;
   }
   // Smoke: a few big, soft, slowly drifting puffs in two shades across the top
@@ -1667,112 +1911,298 @@
     }
     return smokeTextures[0];
   }
-  function updateSmoke(st, dt) {
+  function updateSmoke(st, dt, none) {
     let sm = st.smoke;
-    if (st.heat <= 0 && st.tint <= 0) {
-      if (sm && sm.canvas.style.display !== 'none') sm.canvas.style.display = 'none';
+    if (none || (st.heat <= 0 && st.tint <= 0)) {
+      if (sm && !sm.hidden) {
+        sm.hidden = true;
+        for (const layer of sm.layers) layer.canvas.style.display = 'none';
+      }
       return;
+    }
+    // Coarsened, and with nothing going on (no camera move, no blast's smoke
+    // coming up), it is drawn every other picture: it drifts slowly, and
+    // moves just as far for it.
+    if (sm && !sm.hidden && renderLevel >= 1 && !st.camNow && !(st.fx && st.fx.after && st.fx.after.length)) {
+      sm.rest = !sm.rest;
+      if (sm.rest) {
+        sm.owed = (sm.owed || 0) + dt;
+        return;
+      }
+    }
+    if (sm && sm.owed) {
+      dt += sm.owed;
+      sm.owed = 0;
     }
     const floor = st.game.querySelector('.bos-bombsquad-floor');
     if (!floor) return;
-    if (!sm || !sm.canvas.isConnected) {
-      const canvas = document.createElement('canvas');
-      canvas.className = 'bsf-smoke';
-      canvas.style.cssText = 'position:absolute;left:0;top:0;z-index:31;pointer-events:none;display:none';
-      floor.appendChild(canvas);
-      sm = st.smoke = { canvas, ctx: canvas.getContext('2d'), w: 0, h: 0, time: Math.random() * 100 };
+    if (!sm || !sm.layers[0].canvas.isConnected) {
+      // The furthest sheet underneath. Each has its own unevenness.
+      // Sheets that lie on the same side of the top bar are drawn on one
+      // canvas between them, the further first: each puff is put where its own
+      // depth has it in any case, so the picture is the same, for half the
+      // window-sized layers.
+      const layers = [];
+      for (const kind of SMOKE_SHEETS) {
+        // (What hangs further back than the top bar is behind it, and behind the fire and the blasts.)
+        const under = kind.at > DEPTH_TOPBAR_PX;
+        const with_ = layers.length && layers[layers.length - 1].under === under ? layers[layers.length - 1] : null;
+        let canvas = with_ && with_.canvas;
+        if (!canvas) {
+          canvas = document.createElement('canvas');
+          canvas.className = 'bsf-smoke';
+          canvas.style.cssText = `position:absolute;left:0;top:0;z-index:${under ? 21 : 31};pointer-events:none;display:none`;
+          floor.appendChild(canvas);
+        }
+        if (with_) with_.more = true;                 // (not the last on its canvas)
+        layers.push({ kind, under, canvas, ctx: with_ ? with_.ctx : canvas.getContext('2d'), joins: !!with_, more: false,
+          bank: [], extra: [], lie: [0, 1, 2, 3, 4].map(() => Math.random() * 6.283) });
+      }
+      // (What is done to a canvas as a whole goes by the middle of the sheets on it.)
+      for (const layer of layers) {
+        const group = layers.filter((one) => one.canvas === layer.canvas);
+        layer.midAt = group.reduce((sum, one) => sum + one.kind.at, 0) / group.length;
+      }
+      sm = st.smoke = { layers, hidden: true, w: 0, h: 0, time: Math.random() * 100 };
     }
     const w = floor.clientWidth;
     const h = Math.round(floor.clientHeight * SMOKE_DEPTH);
     if (w < 1 || h < 1) return;
-    if (sm.w !== w || sm.h !== h) {
+    const res = resFor(w, h, RES_SMOKE_PX, 0.6);       // a rough, soft texture: no need for more detail than this
+    if (sm.w !== w || sm.h !== h || sm.res !== res) {
       sm.w = w;
       sm.h = h;
-      sm.canvas.style.width = w + 'px';
-      sm.canvas.style.height = h + 'px';
-      sm.canvas.width = w;       // a rough texture: no need for more detail than this
-      sm.canvas.height = h;
+      sm.res = res;
+      for (const { canvas, joins } of sm.layers) {
+        if (joins) continue;
+        canvas.style.width = w + 'px';
+        canvas.style.height = h + 'px';
+        canvas.width = Math.max(1, Math.round(w * res));
+        canvas.height = Math.max(1, Math.round(h * res));
+      }
     }
-    sm.canvas.style.display = '';
+    if (sm.hidden) {
+      sm.hidden = false;
+      for (const layer of sm.layers) layer.canvas.style.display = '';
+    }
     sm.time += dt / 1000;
-    const { ctx } = sm;
-    ctx.clearRect(0, 0, w, h);
     // It gathers a moment after the fire and sparks have started, and builds up.
     if (st.heatFor > 0) sm.built = Math.max(0, Math.min(1, (st.heatFor - SMOKE_AFTER_MS) / SMOKE_BUILD_MS));
     const built = sm.built || 0;
     // Denser in MAX+ and MAX-, easing over with the colour wash.
     const extra = 1 + (SMOKE_DENSER_AT_PLUS_MINUS - 1) * Math.max(0, Math.min(1, (st.tint - 0.2) / 0.8));
     const strength = ease(st.heat) * Math.min(1, 0.25 + built * 0.75) * Math.min(1, built * 12) * extra;
-    // A bank of soft puffs, pale and dark, more of them towards the top:
-    // each drifts sideways at its own pace, turns slowly, swells and thins,
-    // and climbs until it is out of the top, when another forms lower down.
-    const want = Math.round(SMOKE_PUFFS * Math.max(1, w / 640));
-    sm.bank = sm.bank || [];
-    const fresh = (puff, anywhere) => Object.assign(puff, {
-      x: Math.random() * (w + 240) - 120,
-      y: anywhere ? h * Math.pow(Math.random(), 1.8) * 0.85 : h * (0.45 + Math.random() * 0.4),
-      size: h * (0.3 + Math.random() * 0.45), vx: (Math.random() < 0.5 ? -1 : 1) * (5 + Math.random() * 18),
-      rise: 5 + Math.random() * 14, rot: Math.random() * 6.283, spin: (Math.random() - 0.5) * 0.12,
-      sprite: Math.floor(Math.random() * 5), pale: Math.random() < 0.62, beat: Math.random() * 6.283, pace: 0.25 + Math.random() * 0.5,
-      age: anywhere ? 4 : 0,
-    });
-    while (sm.bank.length < want) sm.bank.push(fresh({}, true));
-    sm.bank.length = want;
     const step = dt / 1000;
     // After a blast there is more of it: arriving over a second or so (the
     // time the column takes to get up here), then thinning out slowly.
     st.smokeSurge = (st.smokeSurge || 0) * Math.exp(-dt / AFTER_TOP_SMOKE_MS);
     sm.more = (sm.more || 0) + (st.smokeSurge - (sm.more || 0)) * (1 - Math.exp(-dt / 900));
     const above = (st.smokeAt === undefined ? 0.5 : st.smokeAt) * w;
-    for (const puff of sm.bank) {
-      puff.age += step;
-      puff.x += puff.vx * step;
-      puff.y -= puff.rise * step;
-      puff.rot += puff.spin * step;
-      if (puff.x < -puff.size) puff.x += w + puff.size * 2;
-      else if (puff.x > w + puff.size) puff.x -= w + puff.size * 2;
-      if (puff.y < -puff.size * 0.35) fresh(puff, false);
-      const breathe = 0.7 + 0.3 * Math.sin(sm.time * puff.pace + puff.beat);
-      const size = puff.size * (0.9 + 0.2 * Math.sin(sm.time * puff.pace * 0.7 + puff.beat * 2));
-      ctx.save();
-      ctx.translate(puff.x, puff.y);
-      ctx.rotate(puff.rot);
-      ctx.scale(1.35, 1);                   // wider than tall: it spreads under the top
-      const near = Math.exp(-Math.pow((puff.x - above) / (w * 0.3), 2));
-      ctx.globalAlpha = Math.min(1, SMOKE_ALPHA * (puff.pale ? 0.62 : 0.5) * strength * breathe * Math.min(1, puff.age / 2.5) * (1 + sm.more * (0.45 + 0.55 * near)));
-      ctx.drawImage(puffSprite(puff.sprite, puff.pale ? 'pale' : false), -size / 2, -size / 2, size, size);
-      ctx.restore();
+    const sag = Math.min(0.3, 0.25 * (sm.more || 0));        // with more of it, it hangs lower
+    let gust = 0;
+    if (st.smokeGustAge !== undefined) {
+      // (It takes the blast a moment to get up there.)
+      st.smokeGustAge += dt;
+      gust = (st.smokeGustPower || 1) * Math.min(1, st.smokeGustAge / 450) * Math.exp(-Math.max(0, st.smokeGustAge - 450) / SMOKE_GUST_MS);
+      if (st.smokeGustAge > 450 + SMOKE_GUST_MS * 5) st.smokeGustAge = undefined;
     }
-    ctx.globalAlpha = 1;
-    // It hangs in the same red light as everything under it (this layer lies
-    // over the colour wash, so it is washed here).
-    if (st.tint > 0) {
-      ctx.globalCompositeOperation = 'source-atop';
-      ctx.fillStyle = `rgba(${TINT_COLOR}, ${Math.min(1, TINT_ALPHA * 1.25 * st.tint).toFixed(3)})`;
+    const cam = st.camNow;
+    // Smoke come up from a blast: each puff of it joins one sheet or another
+    // (so some of it ends up far back, some right by the lens), fading in as
+    // the blast's own puff fades out, and hangs about a while.
+    const guests = st.fx && st.fx.guests;
+    if (guests && guests.length) {
+      const all = SMOKE_SHEETS.reduce((sum, kind) => sum + kind.cover, 0);
+      for (const guest of guests) {
+        let pick = Math.random() * all;
+        const layer = sm.layers.find((one) => (pick -= one.kind.cover) <= 0) || sm.layers[0];
+        const { kind } = layer;
+        layer.extra.push({
+          guest: true, d: 0, x: guest.x, y: guest.y, size: guest.size * (0.55 + 0.45 * kind.grain),
+          vx: (Math.random() < 0.5 ? -1 : 1) * (3 + Math.random() * 9) * kind.pace, rise: (3 + Math.random() * 6) * kind.pace,
+          rot: Math.random() * 6.283, spin: (Math.random() - 0.5) * 0.12, sprite: Math.floor(Math.random() * 5),
+          pale: Math.random() < kind.pale * 0.6, beat: Math.random() * 6.283, pace: 0.25 + Math.random() * 0.5,
+          age: 0, life: AFTER_JOIN_S[0] + Math.random() * (AFTER_JOIN_S[1] - AFTER_JOIN_S[0]),
+        });
+      }
+      guests.length = 0;
+    }
+    for (const layer of sm.layers) {
+      const { ctx, kind, bank } = layer;
+      // Out of focus, as the camera comes in, the further back it hangs. It
+      // is not blurred: it is drawn that much smaller, in a corner of its
+      // canvas, and the canvas shown that much bigger. Spread over more of
+      // the screen per dot it is as soft as blurring would make it, and
+      // there is less of it to draw, not more.
+      if (!layer.joins) {
+        const blur = cam && !skipping.has('blur') ? LENS_OPENING_PX * seen(cam, layer.midAt).soft : 0;
+        const small = Math.min(1, 1 / Math.max(1e-3, sm.res * blur * SMOKE_SOFT));
+        layer.small = small < 0.97 ? Math.max(0.12, small) : 1;
+        const grown = layer.small < 1 ? `scale(${(1 / layer.small).toFixed(4)})` : '';
+        if (layer.grown !== grown) {
+          layer.grown = grown;
+          layer.canvas.style.transformOrigin = '0 0';
+          layer.canvas.style.transform = grown;
+        }
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, layer.canvas.width, layer.canvas.height);
+      } else layer.small = sm.layers[sm.layers.indexOf(layer) - 1].small;
+      const res = sm.res * layer.small;
+      ctx.setTransform(res, 0, 0, res, 0, 0);
+      if (!layer.joins && layer.under) {
+        // What hangs further back than the panel with the question on it is
+        // behind that panel: none of it is drawn where the panel stands.
+        sm.sheetAge = (sm.sheetAge || 0) + 1;
+        if (!sm.sheet || sm.sheetAge > 45) {
+          sm.sheetAge = 0;
+          const sheet = floor.querySelector('.bos-bombsquad-sheet');
+          sm.sheet = null;
+          if (sheet && sheet.offsetWidth) {
+            let x = sheet.offsetLeft;
+            let y = sheet.offsetTop;
+            for (let box = sheet.offsetParent; box && box !== floor && floor.contains(box); box = box.offsetParent) {
+              x += box.offsetLeft + box.clientLeft;
+              y += box.offsetTop + box.clientTop;
+            }
+            sm.sheet = { x, y, w: sheet.offsetWidth, h: sheet.offsetHeight };
+          }
+        }
+        layer.holed = false;
+        if (sm.sheet) {
+          const view = cam ? seen(cam, DEPTH_FAR_PX) : { z: 1, tx: 0, ty: 0 };
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(0, 0, w / layer.small, h / layer.small);
+          ctx.rect(view.tx + view.z * sm.sheet.x + 1, view.ty + view.z * sm.sheet.y + 1, view.z * sm.sheet.w - 2, view.z * sm.sheet.h - 2);
+          ctx.clip('evenodd');
+          layer.holed = true;
+        }
+      }
+      // A bank of soft puffs, pale and dark, more of them towards the top:
+      // each drifts sideways at its own pace, turns slowly, swells and thins,
+      // and climbs until it is out of the top, when another forms lower down.
+      // (As many as it takes to cover this layer's share of the whole: the
+      // finer the puffs, the more of them.)
+      const { lie } = layer;
+      const swell = 6.283 / (w * SMOKE_BUCKLE_SPAN);
+      const midGrain = kind.grain;
+      // (A puff is as big as the smoke is deep, so a bigger window is covered
+      // by not so many more of them: more, though, so that it is as thick.)
+      const want = Math.max(3, Math.round((SMOKE_PUFFS * kind.cover * Math.max(1, w / h / 2.6, Math.sqrt(w / 640))) / (midGrain * midGrain)));
+      const fresh = (puff, anywhere) => {
+        const pace = kind.pace;
+        return Object.assign(puff, {
+          x: Math.random() * (w + 240) - 120,
+          y: anywhere ? h * Math.pow(Math.random(), 1.8) * 0.85 : h * (0.45 + Math.random() * 0.4),
+          size: h * (0.3 + Math.random() * 0.45) * midGrain,
+          vx: (Math.random() < 0.5 ? -1 : 1) * (5 + Math.random() * 18) * pace,
+          rise: (5 + Math.random() * 14) * pace, rot: Math.random() * 6.283, spin: (Math.random() - 0.5) * 0.12,
+          sprite: Math.floor(Math.random() * 5), pale: Math.random() < kind.pale,
+          beat: Math.random() * 6.283, pace: 0.25 + Math.random() * 0.5,
+          age: anywhere ? 4 : 0,
+        });
+      };
+      while (bank.length < want) bank.push(fresh({}, true));
+      bank.length = want;
+      let sorted = true;
+      let before = -1;
+      for (const puff of layer.extra.length ? bank.concat(layer.extra) : bank) {
+        if (!puff.guest) {
+          if (puff.d < before) sorted = false;
+          before = puff.d || 0;
+        }
+        puff.age += step;
+        puff.x += puff.vx * step;
+        puff.y -= puff.rise * step;
+        puff.rot += puff.spin * step;
+        if (puff.x < -puff.size) puff.x += w + puff.size * 2;
+        else if (puff.x > w + puff.size) puff.x -= w + puff.size * 2;
+        if (puff.guest) {
+          if (puff.y < -puff.size * 0.35) puff.age = puff.life;
+          if (puff.age >= puff.life) continue;
+        } else if (puff.y < -puff.size * 0.35) fresh(puff, false);
+        // How deep the sheet lies where this puff is: its unevenness is a few
+        // broad swells crossing one another, rolling over very slowly.
+        const lay = 0.5 * Math.sin(puff.x * swell + lie[0] + sm.time * 0.05) * Math.cos(puff.y * swell * 1.3 + lie[1])
+          + 0.32 * Math.sin((puff.x * 0.6 + puff.y) * swell * 1.7 + lie[2] - sm.time * 0.04)
+          + 0.18 * Math.sin((puff.x - puff.y * 0.8) * swell * 2.9 + lie[3]);
+        const deep = kind.at - SMOKE_BUCKLE_PX * lay;
+        puff.d = -deep;
+        const breathe = 0.7 + 0.3 * Math.sin(sm.time * puff.pace + puff.beat);
+        const size = puff.size * (0.9 + 0.2 * Math.sin(sm.time * puff.pace * 0.7 + puff.beat * 2));
+        // (With the camera in close, each is seen where its own depth puts it.
+        // It hangs from the top, so it keeps to the top as the room falls
+        // away; and there is always more of it off to either side.)
+        const view = cam ? seen(cam, deep) : null;
+        const cz = view ? view.z : 1;
+        const pz = cz * (1 - (deep - kind.at) / 1400);       // (a bulge towards you looks a little bigger even from afar)
+        const sx = view ? cz * puff.x + view.tx : puff.x;
+        const sy = view ? cz * puff.y + Math.min(0, view.ty) : puff.y;
+        const near = Math.exp(-Math.pow((puff.x - above) / (w * 0.3), 2));
+        if (gust > 0.01 && !puff.guest) {
+          const away = puff.x >= above ? 1 : -1;
+          const push = gust * near * step;
+          puff.x += away * push * SMOKE_GUST_PX * (0.6 + 0.4 * kind.pace);
+          puff.y -= push * SMOKE_GUST_PX * 0.16;
+          puff.rot += away * push * 1.6;
+        }
+        ctx.globalAlpha = Math.min(1, SMOKE_ALPHA * (puff.pale ? 0.62 : 0.5) * strength * breathe * Math.min(1, puff.age / 2.5) * (1 + sm.more * (0.45 + 0.55 * near)) *
+          (puff.guest ? 1.35 * Math.min(1, (puff.life - puff.age) / 3) : 1));
+        const cos = Math.cos(puff.rot);
+        const sin = Math.sin(puff.rot);
+        const sprite = puffSprite(puff.sprite, puff.pale ? 'pale' : false);
+        const span = cz * (w + puff.size * 2);
+        const reachX = size * pz;
+        if (sy - reachX > h || sy + reachX < 0) continue;     // (out of the picture: not drawn)
+        for (let n = cz < 1 ? -1 : 0; n <= (cz < 1 ? 1 : 0); n++) {
+          const x = sx + n * span;
+          if (x < -reachX || x > w + reachX) continue;
+          // (Turned, and wider than tall: it spreads under the top.)
+          const r = res * pz;
+          ctx.setTransform(cos * 1.35 * r, sin * 1.35 * r, -sin * r, cos * r, x * res, sy * res);
+          ctx.drawImage(sprite, -size / 2, -size / 2, size, size);
+        }
+      }
+      if (!sorted) bank.sort((one, other) => one.d - other.d);   // the furthest parts first, the nearest over them
+      if (layer.extra.length) layer.extra = layer.extra.filter((puff) => puff.age < puff.life);
+      ctx.setTransform(res, 0, 0, res, 0, 0);
+      ctx.globalAlpha = 1;
+      if (layer.more) continue;                      // (the rest once the canvas has all its sheets on it)
+      // It hangs in the same red light as everything under it (the nearer
+      // layers lie over the colour wash, so they are washed here).
+      if (st.tint > 0 && !layer.under) {
+        ctx.globalCompositeOperation = 'source-atop';
+        ctx.fillStyle = `rgba(${TINT_COLOR}, ${Math.min(1, TINT_ALPHA * 1.25 * st.tint).toFixed(3)})`;
+        ctx.fillRect(0, 0, w, h);
+      }
+      // Thin out towards the bottom edge of the layer, so it has no visible end.
+      // (While it is still gathering, it only reaches part of the way down.)
+      // Densest at the very top, thinning steadily down to nothing by the
+      // middle of the window.
+      ctx.globalCompositeOperation = 'destination-in';
+      const reach = h * Math.max(0.1, built);
+      const midView = cam ? seen(cam, layer.midAt) : null;
+      const fade = midView
+        // (Never past the bottom of the layer, or it would end there in a line.)
+        ? ctx.createLinearGradient(0, Math.min(0, midView.ty), 0, Math.min(h, Math.min(0, midView.ty) + reach * midView.z))
+        : ctx.createLinearGradient(0, 0, 0, reach);
+      fade.addColorStop(0, 'rgba(0,0,0,1)');
+      fade.addColorStop(0.25, `rgba(0,0,0,${(0.52 + sag).toFixed(3)})`);
+      fade.addColorStop(0.55, `rgba(0,0,0,${(0.24 + sag).toFixed(3)})`);
+      fade.addColorStop(0.8, `rgba(0,0,0,${(0.08 + sag * 0.6).toFixed(3)})`);
+      fade.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = fade;
       ctx.fillRect(0, 0, w, h);
       ctx.globalCompositeOperation = 'source-over';
+      if (!layer.under) spareBar(ctx, st, layer.canvas.width / (layer.canvas.clientWidth || layer.canvas.width), 0, 0, 0, true);
+      const first = sm.layers.find((one) => one.canvas === layer.canvas);
+      if (first.holed) {
+        first.holed = false;
+        ctx.restore();
+      }
     }
-    // Thin out towards the bottom edge of the layer, so it has no visible end.
-    ctx.globalCompositeOperation = 'destination-in';
-    // (While it is still gathering, it only reaches part of the way down.)
-    const fade = ctx.createLinearGradient(0, 0, 0, h * Math.max(0.1, built));
-    const sag = Math.min(0.3, 0.25 * (sm.more || 0));        // with more of it, it hangs lower
-    // Densest at the very top, thinning steadily down to nothing by the middle
-    // of the window.
-    fade.addColorStop(0, 'rgba(0,0,0,1)');
-    fade.addColorStop(0.25, `rgba(0,0,0,${(0.52 + sag).toFixed(3)})`);
-    fade.addColorStop(0.55, `rgba(0,0,0,${(0.24 + sag).toFixed(3)})`);
-    fade.addColorStop(0.8, `rgba(0,0,0,${(0.08 + sag * 0.6).toFixed(3)})`);
-    fade.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = fade;
-    ctx.fillRect(0, 0, w, h);
-    ctx.globalCompositeOperation = 'source-over';
   }
-  // A short, fading shake of the BugOS window the game is in. The window is
-  // moved the same way dragging moves it (its left/top), so everything that
-  // depends on where the window is, such as the glass of its title bar, follows
-  // along. A maximised window stays put (its edges would show the desktop):
-  // there the contents shake instead, slightly zoomed in.
+
   function shakeRest(sh, st) {
     st.shakeZoom = 1;
     st.shakeX = st.shakeY = 0;
@@ -1940,11 +2370,13 @@
     // Measuring where everything is makes the browser lay the page out there
     // and then; so it is done when the play area changes size, and otherwise
     // only a couple of times a second.
-    const geoKey = `${fx.w}|${fx.h}|${window.devicePixelRatio || 1}`;
+    const geoKey = `${fx.w}|${fx.h}|${window.devicePixelRatio || 1}|${renderLevel}`;
     back.geoAge = (back.geoAge || 0) + 1;
-    if (back.geoKey === geoKey && back.geoAge < 30 && back.upper && back.upper.isConnected) {
+    // (Never while the camera has the layers moved: they are not where they belong then.)
+    if (back.geoKey !== geoKey && st.depth) clearDepth(st);          // (a new size: measured afresh, with every layer where it belongs)
+    if (back.geoKey === geoKey && (back.geoAge < 30 || st.depth) && back.upper && back.upper.isConnected) {
       back.canvas.style.display = '';
-      back.upper.style.display = '';
+      back.upper.style.display = st.depth ? 'none' : '';
       return back.h > 0 ? back : null;
     }
     back.geoKey = geoKey;
@@ -1952,14 +2384,8 @@
     const w = bay.clientWidth;
     const bayZoom = bay.getBoundingClientRect().width / (bay.offsetWidth || 1) || 1;
     const h = Math.max(0, Math.round((belt.getBoundingClientRect().top - bay.getBoundingClientRect().top) / bayZoom - bay.clientTop));
-    const dpr = window.devicePixelRatio || 1;
-    if (back.w !== w || back.h !== h || back.dpr !== dpr) {
-      Object.assign(back, { w, h, dpr });
-      back.canvas.style.width = w + 'px';
-      back.canvas.style.height = h + 'px';
-      back.canvas.width = Math.round(w * dpr);
-      back.canvas.height = Math.round(h * dpr);
-    }
+    const dpr = resFor(fx.w, fx.h, RES_SHARP_PX * 0.8);
+    Object.assign(back, { w, h, dpr });
     back.canvas.style.display = '';
     // The piece above the belt area: from the top of the window down to it.
     const floor = fx.canvas.parentElement;
@@ -1984,7 +2410,23 @@
       back.upper.width = Math.round(w * dpr);
       back.upper.height = Math.round(upperH * dpr);
     }
-    back.upper.style.display = '';
+    // The layer in the belt area is as tall as both together, reaching up to
+    // the top of the window. Up there it is cut off by the belt area's edge,
+    // and the piece above stands in; but with the camera in, when the belt
+    // area lets its contents out, it shows the whole fire, in one piece (two
+    // pieces, each moved by the camera on its own, never quite met).
+    const allKey = `${w}|${h}|${upperH}|${dpr}`;
+    if (back.allKey !== allKey) {
+      back.allKey = allKey;
+      // (And wider than the belt area, either side: with the camera in and off
+      // to one side, the fire back here is seen past where the window ends,
+      // and is not to stop there in a line.)
+      back.pad = Math.round(w * BACK_FIRE_PAD);
+      Object.assign(back.canvas.style, { left: -back.pad + 'px', top: -upperH + 'px', width: w + back.pad * 2 + 'px', height: upperH + h + 'px' });
+      back.canvas.width = Math.round((w + back.pad * 2) * dpr);
+      back.canvas.height = Math.round((upperH + h) * dpr);
+    }
+    back.upper.style.display = st.depth ? 'none' : '';
     return h > 0 ? back : null;
   }
   // ---- The staged explosion ------------------------------------------------------
@@ -1992,8 +2434,7 @@
   function coolBomb(car) {
     if (car) car.hold = false;
     if (!car || !car.img) return;
-    car.el.style.scale = '';
-    car.el.style.translate = '';
+    car.ride = null;
     car.el.style.filter = '';
   }
   function resetHit(st) {
@@ -2008,6 +2449,132 @@
     fx.hit = null;
     if (fx.impact && fx.impact.canvas.style.display !== 'none') fx.impact.canvas.style.display = 'none';
   }
+  // With the camera in close, much of every layer is outside the picture.
+  // Nothing is drawn there: each layer is clipped, for the frame, to the part
+  // of it the camera can see (and a margin, for what its blur draws on).
+  // `deep`: how far behind the bombs the layer is; offX, offY: where its
+  // corner is in the play area.
+  const clipped = new WeakSet();
+  function unclip(ctx) {
+    if (!clipped.has(ctx)) return;
+    clipped.delete(ctx);
+    ctx.restore();
+  }
+  function showOnly(ctx, st, deep, offX, offY) {
+    const cam = st.camNow;
+    if (!cam) return;
+    const view = seen(cam, deep);
+    const margin = 26 / view.z;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(-view.tx / view.z - (offX || 0) - margin, -view.ty / view.z - (offY || 0) - margin, cam.w / view.z + margin * 2, cam.h / view.z + margin * 2);
+    ctx.clip();
+    clipped.add(ctx);
+  }
+  // The top bar is never to be lost behind smoke, fire or a blast: where a
+  // layer lies over it, most of what is on the layer is taken away (see
+  // BAR_CLEAR), shading off just under the bar. `scale`: the layer's pixels
+  // per CSS pixel; `flat`: the layer does not move with the camera.
+  // `wash`: how strong the colour wash on this layer is; it is put back, so
+  // the bar is as red as the rest.
+  // With BAR_ON_TOP the bar is simply lifted over all the effects' layers,
+  // and given the colour wash itself.
+  function raiseBar(st, bar) {
+    let up = st.barUp;
+    if (!up || up.bar !== bar || !up.wash.isConnected) {
+      if (up) lowerBar(st);
+      const wash = document.createElement('div');
+      wash.className = 'bsf-bar-wash';
+      wash.style.cssText = 'position:absolute;left:-100%;right:-100%;top:0;bottom:0;z-index:99;pointer-events:none';
+      up = st.barUp = { bar, wash, z: bar.style.zIndex, pos: bar.style.position, shown: '' };
+      if (getComputedStyle(bar).position === 'static') bar.style.position = 'relative';
+      bar.style.zIndex = '36';
+      bar.appendChild(wash);
+    }
+    const shown = st.tint > 0 ? `rgba(${TINT_COLOR}, ${Math.min(1, TINT_ALPHA * st.tint).toFixed(3)})` : '';
+    if (shown !== up.shown) up.wash.style.background = up.shown = shown;
+  }
+  function lowerBar(st) {
+    const up = st.barUp;
+    if (!up) return;
+    st.barUp = null;
+    up.wash.remove();
+    up.bar.style.zIndex = up.z;
+    up.bar.style.position = up.pos;
+  }
+  function spareBar(ctx, st, scale, deep, offX, offY, flat, wash) {
+    const fx = st.fx;
+    if (st.barUp) return;                            // (it is over all of this)
+    if (!fx || !fx.top || BAR_CLEAR <= 0) return;
+    const cam = st.camNow;
+    let x = 0;
+    let y = 0;
+    let wide = fx.w;
+    let tall = fx.top;
+    if (cam) {
+      const bar = seen(cam, DEPTH_TOPBAR_PX);
+      x = bar.tx;
+      y = bar.ty;
+      wide *= bar.z;
+      tall *= bar.z;
+      if (!flat) {
+        const view = seen(cam, deep);
+        x = (x - view.tx) / view.z;
+        y = (y - view.ty) / view.z;
+        wide /= view.z;
+        tall /= view.z;
+      }
+    }
+    x -= offX || 0;
+    y -= offY || 0;
+    const soft = tall * 0.7;
+    ctx.save();
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'destination-out';
+    const fade = ctx.createLinearGradient(0, y, 0, y + tall + soft);
+    fade.addColorStop(0, `rgba(0,0,0,${BAR_CLEAR})`);
+    fade.addColorStop(tall / (tall + soft), `rgba(0,0,0,${BAR_CLEAR})`);
+    fade.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = fade;
+    ctx.fillRect(x - 4, y - 4, wide + 8, tall + soft + 4);
+    if (wash > 0) {
+      const back = 1 - (1 - wash) / (1 - wash * (1 - BAR_CLEAR));
+      const again = ctx.createLinearGradient(0, y, 0, y + tall + soft);
+      again.addColorStop(0, `rgba(${TINT_COLOR}, ${back.toFixed(3)})`);
+      again.addColorStop(tall / (tall + soft), `rgba(${TINT_COLOR}, ${back.toFixed(3)})`);
+      again.addColorStop(1, `rgba(${TINT_COLOR}, 0)`);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = again;
+      ctx.fillRect(x - 4, y - 4, wide + 8, tall + soft + 4);
+    }
+    ctx.restore();
+  }
+  function ensureFront(fx, key, st, w, h, dpr) {
+    let front = fx[key];
+    if (!front || !front.canvas.isConnected) {
+      const canvas = document.createElement('canvas');
+      canvas.className = 'bsf-fire-front';
+      canvas.style.cssText = 'position:absolute;left:0;top:0;z-index:30;pointer-events:none';    // just over the other effects, under the top smoke
+      (key === 'nearest' && fx.front ? fx.front.canvas : fx.canvas).after(canvas);
+      front = fx[key] = { canvas, ctx: canvas.getContext('2d'), w: 0, h: 0, dpr: 0 };
+    }
+    // (Out of focus: drawn coarse, which is all the blur it needs.)
+    dpr = key === 'nearest' ? resFor(w, h, RES_SOFT_PX * 0.6, RES_NEAREST_MOST) : resFor(w, h, RES_SOFT_PX, RES_FRONT_MOST);
+    if (front.w !== w || front.h !== h || front.dpr !== dpr) {
+      Object.assign(front, { w, h, dpr });
+      front.canvas.style.width = w + 'px';
+      front.canvas.style.height = h + 'px';
+      front.canvas.width = Math.round(w * dpr);
+      front.canvas.height = Math.round(h * dpr);
+    }
+    front.canvas.style.display = '';
+    unclip(front.ctx);
+    front.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    front.ctx.clearRect(0, 0, w, h);
+    showOnly(front.ctx, st, key === 'nearest' ? DEPTH_NEAR_PX : DEPTH_FRONT_PX);
+    return front.ctx;
+  }
   function ensureImpact(st, fx, w, h) {
     let im = fx.impact;
     if (!im || !im.canvas.isConnected) {
@@ -2017,7 +2584,7 @@
       fx.canvas.parentElement.appendChild(canvas);
       im = fx.impact = { canvas, ctx: canvas.getContext('2d'), w: 0, h: 0, dpr: 0 };
     }
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = resFor(w, h, RES_SHARP_PX * 0.8);
     if (im.w !== w || im.h !== h || im.dpr !== dpr) {
       Object.assign(im, { w, h, dpr });
       im.canvas.style.width = w + 'px';
@@ -2034,6 +2601,13 @@
   // "sketch" turns whatever is on screen into dark outlines on white, as if it
   // had been roughed out in pencil; "tritone" reduces it to black, one hot
   // orange and white; "split" pulls its red and blue apart sideways.
+  // (A window with this many pixels in it gets the plainer versions of the
+  // costlier whole-window filters, whatever else: their cost is by the pixel.)
+  const BIG_PICTURE_PX = 1.3e6;
+  function bigPicture(st) {
+    const dpr = window.devicePixelRatio || 1;
+    return st.game.clientWidth * st.game.clientHeight * dpr * dpr > BIG_PICTURE_PX;
+  }
   function impactFilter(name) {
     if (!document.getElementById('bsf-sketch')) {
       const grey = '<feColorMatrix type="matrix" values="0.3 0.6 0.1 0 0  0.3 0.6 0.1 0 0  0.3 0.6 0.1 0 0  0 0 0 1 0"/>';
@@ -2243,7 +2817,7 @@
       ctx.globalAlpha = 1;
     } else if (frame === 0) {
       // Roughed out in pencil: everything on screen as outlines on white.
-      st.impactFilter = impactFilter('sketch');
+      st.impactFilter = 'grayscale(1) brightness(1.9) contrast(14)';      // (bleached out: only the darkest of it left, as ink)
       art.surround(0, 0.6);
       art.focusLines('#fff', 46, R * 1.6);
       art.burst('#fff', 9, 0.8);
@@ -2268,7 +2842,7 @@
       art.core('#000', 0.5);
     } else if (frame === 3) {
       // Ink and one hot colour.
-      st.impactFilter = impactFilter('tritone');
+      st.impactFilter = 'grayscale(1) contrast(4) sepia(1) saturate(5) hue-rotate(-18deg)';
       art.surround(0.9, 0.5);
       art.focusLines('#a0a0a0', 30, R * 2.6);
       art.sweep('#a0a0a0', R * 2.8, R * 1.1);
@@ -2282,7 +2856,7 @@
       art.core('#000', 0.36);
     } else {
       // The real picture again, blown out, its colours pulled apart.
-      st.impactFilter = `${impactFilter('split')} contrast(1.9) brightness(1.5)`;
+      st.impactFilter = 'contrast(1.9) brightness(1.5) saturate(1.8)';
       art.surround(0.35, 1);
       art.focusLines('rgba(255,255,255,0.8)', 26, R * 2.2);
       art.blocks('#fff', '#222', 14);
@@ -2350,6 +2924,239 @@
     }
     return (puffSprites[hot] || (hot ? puffSprites.hot : puffSprites.cold))[i % 5];
   }
+  // One frame of the game's explosion with the holes that have opened in it
+  // so far cut out (see BOOM_HOLES).
+  let boomScratch = null;
+  function tornFrame(boom, index, e, t) {
+    const frame = boom.frames[index];
+    if (!e.holes || t <= e.holes[0].start) return frame;
+    if (!boomScratch) boomScratch = document.createElement('canvas');
+    const c = boomScratch;
+    if (c.width !== boom.w || c.height !== boom.h) {
+      c.width = boom.w;
+      c.height = boom.h;
+    }
+    const g = c.getContext('2d');
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.globalCompositeOperation = 'source-over';
+    g.globalAlpha = 1;
+    g.clearRect(0, 0, c.width, c.height);
+    g.drawImage(frame, 0, 0, c.width, c.height);
+    g.globalCompositeOperation = 'destination-out';
+    for (const hole of e.holes) {
+      if (t <= hole.start) break;
+      const p = Math.min(1, (t - hole.start) / hole.span);
+      const r = hole.size * c.width * (0.2 + 0.8 * p * (2 - p));
+      const cos = Math.cos(hole.rot);
+      const sin = Math.sin(hole.rot);
+      const sprite = puffSprite(hole.sprite, false);
+      g.setTransform(cos, sin, -sin, cos, hole.u * c.width, hole.v * c.height);
+      g.globalAlpha = Math.min(1, p * 5);
+      g.drawImage(sprite, -r, -r, r * 2, r * 2);       // (twice: the puff's picture is a soft one)
+      g.drawImage(sprite, -r, -r, r * 2, r * 2);
+    }
+    return c;
+  }
+  function charMark() {
+    const c = document.createElement('canvas');
+    const W = c.width = 384;
+    const H = c.height = 384;
+    const g = c.getContext('2d');
+    const cx = W / 2;
+    const cy = H * CHAR_CENTRE;
+    const R = W / 2;
+    const rnd = Math.random;
+    const blob = (x, y, r, colour, a) => {
+      const grad = g.createRadialGradient(x, y, 0, x, y, r);
+      grad.addColorStop(0, `rgba(${colour},${a})`);
+      grad.addColorStop(0.5, `rgba(${colour},${a * 0.5})`);
+      grad.addColorStop(1, `rgba(${colour},0)`);
+      g.fillStyle = grad;
+      g.fillRect(x - r, y - r, r * 2, r * 2);
+    };
+    // The stain of the heat: wide, brown, well beyond the soot.
+    for (let i = 0; i < 26; i++) {
+      const a = rnd() * 6.283;
+      const d = R * 0.62 * Math.sqrt(rnd());
+      blob(cx + Math.cos(a) * d * 1.1, cy + Math.sin(a) * d * 0.9 - R * 0.08, R * (0.25 + 0.3 * rnd()), '70,44,28', 0.13);
+    }
+    // The soot: a great bloom of it, black in the middle.
+    for (let i = 0; i < 120; i++) {
+      const a = rnd() * 6.283;
+      const d = R * 0.5 * Math.pow(rnd(), 0.9);
+      blob(cx + Math.cos(a) * d, cy + Math.sin(a) * d * 0.85 - rnd() * R * 0.12, R * (0.09 + 0.17 * rnd()), '10,8,8', 0.2 + 0.22 * rnd());
+    }
+    // Broad tongues of it thrown out all round, each a little bent, longest upwards.
+    const tongues = 11 + Math.floor(rnd() * 4);
+    for (let i = 0; i < tongues; i++) {
+      let a = (i / tongues) * 6.283 + (rnd() - 0.5) * 0.5;
+      const up = Math.max(0, -Math.sin(a));
+      const reach = R * (0.52 + 0.24 * rnd() + 0.2 * up);
+      const bend = (rnd() - 0.5) * 0.5;
+      const thick = R * (0.14 + 0.1 * rnd());
+      for (let n = 0; n <= 7; n++) {
+        const f = n / 7;
+        a += bend / 7;
+        blob(cx + Math.cos(a) * reach * (0.25 + 0.75 * f), cy + Math.sin(a) * reach * (0.25 + 0.75 * f),
+          thick * (1.15 - 0.75 * f), '12,10,9', 0.3 * (1 - f * 0.75));
+      }
+    }
+    // Where the fire stood against the wall, soot carried up it.
+    for (let i = 0; i < 7; i++) {
+      const tall = R * (0.6 + 0.55 * rnd());
+      g.save();
+      g.translate(cx + (rnd() + rnd() - 1) * R * 0.42, cy + R * 0.05);
+      g.rotate((rnd() - 0.5) * 0.4);
+      g.scale(0.3 + 0.22 * rnd(), 1);
+      blob(0, -tall / 2, tall / 2, '16,12,11', 0.24 + 0.14 * rnd());
+      g.restore();
+    }
+    // A few fine streaks and some spatter at its edge (not many: this was no shotgun).
+    for (let i = 0; i < 12; i++) {
+      const a = rnd() * 6.283;
+      const from = R * (0.3 + 0.15 * rnd());
+      const to = R * (0.6 + 0.35 * rnd());
+      const wide = R * (0.012 + 0.02 * rnd());
+      const grad = g.createLinearGradient(cx + Math.cos(a) * from, cy + Math.sin(a) * from, cx + Math.cos(a) * to, cy + Math.sin(a) * to);
+      grad.addColorStop(0, 'rgba(10,8,8,0.3)');
+      grad.addColorStop(1, 'rgba(10,8,8,0)');
+      g.fillStyle = grad;
+      g.beginPath();
+      g.moveTo(cx + Math.cos(a) * from + Math.cos(a + 1.571) * wide, cy + Math.sin(a) * from + Math.sin(a + 1.571) * wide);
+      g.lineTo(cx + Math.cos(a) * from + Math.cos(a - 1.571) * wide, cy + Math.sin(a) * from + Math.sin(a - 1.571) * wide);
+      g.lineTo(cx + Math.cos(a) * to, cy + Math.sin(a) * to);
+      g.fill();
+    }
+    for (let i = 0; i < 70; i++) {
+      const a = rnd() * 6.283;
+      const d = R * (0.4 + 0.5 * rnd());
+      blob(cx + Math.cos(a) * d, cy + Math.sin(a) * d, (1 + rnd() * rnd() * 5) * (W / 384), '9,8,8', 0.25 + 0.3 * rnd());
+    }
+    // Ash, pale, where it burnt hottest.
+    for (let i = 0; i < 9; i++) {
+      const a = rnd() * 6.283;
+      const d = R * 0.12 * rnd();
+      blob(cx + Math.cos(a) * d, cy + Math.sin(a) * d, R * (0.04 + 0.07 * rnd()), '150,140,132', 0.1);
+    }
+    // Its outline is eaten into, unevenly; and it is gone well before the picture of it ends.
+    g.globalCompositeOperation = 'destination-out';
+    for (let i = 0; i < 34; i++) {
+      const a = rnd() * 6.283;
+      const d = R * (0.6 + 0.4 * rnd());
+      blob(cx + Math.cos(a) * d, cy + Math.sin(a) * d, R * (0.1 + 0.17 * rnd()), '0,0,0', 0.5);
+    }
+    g.globalCompositeOperation = 'destination-in';
+    const most = Math.min(cy, H - cy, R);
+    const edge = g.createRadialGradient(cx, cy, most * 0.55, cx, cy, most * 0.98);
+    edge.addColorStop(0, 'rgba(0,0,0,1)');
+    edge.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = edge;
+    g.fillRect(0, 0, W, H);
+    return c;
+  }
+  // (Drawing one takes a moment: it is done ahead, in a quiet moment, not when the blast goes off.)
+  function spareChar(fx) {
+    if (fx.charSpare || fx.charDue) return;
+    fx.charDue = setTimeout(() => {
+      fx.charDue = 0;
+      fx.charSpare = charMark();
+    }, 300);
+  }
+  // A blast has gone off at `hit`: its mark is put on the wall where the
+  // camera sees the wall behind it, a little above the bombs.
+  function addChar(st, fx, hit, after) {
+    const back = fx.back;
+    if (!back || !back.h) return;
+    let x = hit.x;
+    const cam = st.camNow;
+    if (cam) {
+      const near = seen(cam, 0);
+      const far = seen(cam, st.wallDeep || DEPTH_BACK_PX);
+      x = (near.tx + near.z * hit.x - far.tx) / far.z;
+    }
+    const size = hit.height * CHAR_SIZE;
+    const chars = fx.chars = fx.chars || [];
+    chars.push({ sprite: fx.charSpare || charMark(), x: x - (back.left || 0), y: back.h * CHAR_HEIGHT, size, age: 0, life: CHAR_MS * (0.7 + 0.3 * after.depth) });
+    fx.charSpare = null;
+    spareChar(fx);
+    if (chars.length > CHAR_MAX) chars.shift();
+  }
+  function drawChars(st, fx, back, dt) {
+    const chars = fx.chars;
+    let on = fx.char;
+    if (!chars || !chars.length) {
+      if (on && on.shown) {
+        on.shown = false;
+        on.canvas.style.display = 'none';
+      }
+      return;
+    }
+    if (!on || !on.canvas.isConnected) {
+      const canvas = document.createElement('canvas');
+      canvas.className = 'bsf-char';
+      canvas.style.cssText = 'position:absolute;top:0;z-index:0;pointer-events:none';     // on the wall: under the fire behind the bombs
+      back.canvas.before(canvas);
+      on = fx.char = { canvas, ctx: canvas.getContext('2d'), key: '' };
+    }
+    // The layer reaches out past the wall's sides and below it (the wall is
+    // seen to carry on there when the camera is in), and nothing on it ends
+    // in an edge but at the top of the wall, where the wall itself ends: it
+    // is shaded off below.
+    const side = Math.round(fx.h * BIG_BOOM_HEIGHT[1] * CHAR_SIZE * 0.52);
+    const under = Math.round(back.h * 0.35);
+    const wide = back.w + side * 2;
+    const tall = back.h + under;
+    const res = resFor(wide, tall, RES_SOFT_PX);
+    const key = `${wide}|${tall}|${res}`;
+    if (on.key !== key) {
+      on.key = key;
+      Object.assign(on.canvas.style, { left: -side + 'px', width: wide + 'px', height: tall + 'px' });
+      on.canvas.width = Math.round(wide * res);
+      on.canvas.height = Math.round(tall * res);
+    }
+    if (!on.shown) {
+      on.shown = true;
+      on.canvas.style.display = '';
+    }
+    const ctx = on.ctx;
+    ctx.setTransform(res, 0, 0, res, side * res, 0);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.clearRect(-side, 0, wide, tall);
+    for (let i = chars.length - 1; i >= 0; i--) {
+      chars[i].age += dt;
+      if (chars[i].age >= chars[i].life) chars.splice(i, 1);
+    }
+    for (const mark of chars) {
+      const left = Math.min(1, (1 - mark.age / mark.life) / 0.6);
+      ctx.globalAlpha = CHAR_ALPHA * Math.min(1, mark.age / 110) * left * left * (3 - 2 * left);
+      const tall = Math.min(mark.size * CHAR_SQUASH, back.h * 2.4);
+      ctx.drawImage(mark.sprite, mark.x - mark.size / 2, mark.y - tall * CHAR_CENTRE, mark.size, tall);
+      // Still glowing, for a while.
+      const hot = Math.max(0, 1 - mark.age / 2600);
+      if (hot > 0) {
+        const r = mark.size * 0.22;
+        const glow = ctx.createRadialGradient(mark.x, mark.y, 0, mark.x, mark.y, r);
+        glow.addColorStop(0, `rgba(255,180,90,${(0.75 * hot * hot).toFixed(3)})`);
+        glow.addColorStop(0.45, `rgba(235,90,25,${(0.35 * hot * hot).toFixed(3)})`);
+        glow.addColorStop(1, 'rgba(200,40,0,0)');
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.fillStyle = glow;
+        ctx.fillRect(mark.x - r, mark.y - r, r * 2, r * 2);
+        ctx.globalCompositeOperation = 'source-over';
+      }
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'destination-in';
+    const fade = ctx.createLinearGradient(0, 0, 0, tall);
+    // (Up to the very top of the wall, and cut off there: that is where the wall ends.)
+    fade.addColorStop(0, 'rgba(0,0,0,1)');
+    fade.addColorStop(back.h / tall, 'rgba(0,0,0,1)');
+    fade.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = fade;
+    ctx.fillRect(-side, 0, wide, tall);
+    ctx.globalCompositeOperation = 'source-over';
+  }
   function startAftermath(fx, hit, w, h, carry) {
     const rand = (lo, hi) => lo + Math.random() * (hi - lo);
     const k = Math.sqrt((w * h) / (640 * 440));            // everything sized by the play area
@@ -2358,16 +3165,7 @@
     const ground = hit.base;
     const depth = AFTER_SHORT + (1 - AFTER_SHORT) * (hit.power === undefined ? 1 : hit.power);
     const rate = 1 + (SMALL_BLAST_FAST - 1) * (1 - (hit.power === undefined ? 1 : hit.power));
-    const after = { depth, rate, age: 0, x: hit.x, y: hit.y, ground, k, tall, puffs: [], bits: [], trails: [], sparks: [], embers: [], scorch: [] };
-    // The burn on the wall behind: a core, and tongues of soot licking up and out from it.
-    for (let i = 0; i < 9; i++) {
-      const a = -Math.PI / 2 + (Math.random() - 0.5) * (i ? 2.6 : 0);
-      const d = i ? rand(0.12, 0.42) * tall : 0;
-      after.scorch.push({
-        x: Math.cos(a) * d * 1.2, y: Math.sin(a) * d - tall * 0.1, size: (i ? rand(0.3, 0.55) : 0.8) * tall,
-        rot: Math.random() * 6.283, sprite: Math.floor(Math.random() * 5), squash: rand(0.75, 1.3),
-      });
-    }
+    const after = { depth, rate, age: 0, x: hit.x, y: hit.y, ground, k, tall, puffs: [], bits: [], trails: [], sparks: [], embers: [] };
     const puffs = Math.round(AFTER_SMOKE_PUFFS * depth);
     for (let i = 0; i < puffs; i++) {
       const cap = i >= puffs * 0.4;            // the rest make the stem
@@ -2416,6 +3214,7 @@
     fx.after = fx.after || [];
     fx.after.push(after);
     if (fx.after.length > 4) fx.after.shift();
+    return after;
   }
   function drawPuff(ctx, puff, dx, dy) {
     ctx.save();
@@ -2441,37 +3240,6 @@
   // The burn each blast leaves, drawn on the layers behind the belt and the
   // bombs (never on them): dark soot that fades over seconds, its edges still
   // smouldering at first. `left` and `ground` place the blast on that layer.
-  function drawScorch(fx, bctx, left, ground) {
-    if (!fx.after) return;
-    for (const after of fx.after) {
-      const t = after.age / (AFTER_SCORCH_MS * after.depth);
-      if (t >= 1) continue;
-      const out = 1 - t;
-      const alpha = Math.min(1, after.age / 140) * out * out * (3 - 2 * out) * AFTER_SCORCH_ALPHA * (0.6 + 0.4 * after.depth);
-      const smoulder = Math.max(0, 1 - after.age / 1800);
-      for (const mark of after.scorch) {
-        bctx.save();
-        bctx.translate(after.x - left + mark.x, ground + mark.y);
-        bctx.rotate(mark.rot);
-        bctx.scale(mark.squash, 1);
-        if (smoulder > 0) {
-          const rim = mark.size * 1.12;
-          bctx.globalCompositeOperation = 'lighter';
-          bctx.globalAlpha = 0.5 * smoulder * smoulder * (0.8 + 0.2 * Math.sin(after.age * 0.02 + mark.rot * 5));
-          bctx.drawImage(puffSprite(mark.sprite, true), -rim / 2, -rim / 2, rim, rim);
-          bctx.globalCompositeOperation = 'source-over';
-        }
-        bctx.globalAlpha = alpha;
-        bctx.drawImage(puffSprite(mark.sprite, 'soot'), -mark.size / 2, -mark.size / 2, mark.size, mark.size);
-        bctx.restore();
-      }
-    }
-    bctx.globalAlpha = 1;
-  }
-  // Called twice a frame: first for what belongs between the two rows of fire
-  // (light, smoke), then for what flies in front of everything (pieces,
-  // sparks, embers). `fdt` is the slowed clock's step; `belt` how far the belt
-  // moved this frame.
   function runAftermath(fx, ctx, step, belt, front) {
     if (!fx.after || !fx.after.length) return;
     for (let n = fx.after.length - 1; n >= 0; n--) {
@@ -2515,7 +3283,15 @@
           const out = t < 0.4 ? 1 : 1 - (t - 0.4) / 0.6;
           puff.alpha = Math.min(1, a / 320) * out * out * (3 - 2 * out) * AFTER_SMOKE_ALPHA;
           puff.now = puff.size * (1 + 1.1 * (1 - Math.exp(-a / 1100)));
-          puff.heat = Math.max(0, 1 - a / 650);
+          puff.heat = Math.max(0, 1 - a / (puff.torn ? 1100 : 650));     // (what was fire a moment ago takes longer to go dark)
+          // Up under the top, thinning: some of it stays, as part of the smoke that hangs there (see updateSmoke).
+          if (!puff.joined && t > 0.5 && puff.y < (fx.h || 0) * SMOKE_DEPTH * 0.7) {
+            puff.joined = true;
+            if ((after.joined || 0) < AFTER_JOIN_PUFFS) {
+              after.joined = (after.joined || 0) + 1;
+              (fx.guests = fx.guests || []).push({ x: puff.x, y: puff.y, size: puff.now });
+            }
+          }
           if (!fx.smokeBehind) drawPuff(ctx, puff, 0, 0);
         }
         for (const puff of after.puffs) if (after.age - puff.born >= puff.life || after.age < puff.born) puff.alpha = 0;
@@ -2535,7 +3311,7 @@
           ctx.drawImage(puffSprite(tr.sprite, false), tr.x - size / 2, tr.y - size / 2, size, size);
         }
         ctx.globalAlpha = 1;
-        if (!alive && !after.bits.length && !after.sparks.length && after.age > Math.max(AFTER_GLOW_MS, AFTER_SCORCH_MS)) fx.after.splice(n, 1);
+        if (!alive && !after.bits.length && !after.sparks.length && after.age > AFTER_GLOW_MS) fx.after.splice(n, 1);
         continue;
       }
       // Pieces of the bomb.
@@ -2718,8 +3494,14 @@
   // Which segments of the bombs' seven-segment digits are lit for 0 to 9.
   const LCD_SEGMENTS = ['abcdef', 'bc', 'abdeg', 'abcdg', 'bcfg', 'acdfg', 'acdefg', 'abc', 'abcdefg', 'abcdfg'];
   // How slow things are, `t` ms into the wind-up.
+  // (And slower again as the bomb draws its breath in, in step with that: by
+  // the beat in which it holds still, time has all but stopped. The wind-up
+  // itself takes no longer for it.)
   function windupSlow(t, ms) {
-    return WINDUP_SLOW + (1 - WINDUP_SLOW) * Math.pow(1 - Math.min(1, t / ms), WINDUP_CURVE);
+    const slow = WINDUP_SLOW + (1 - WINDUP_SLOW) * Math.pow(1 - Math.min(1, t / ms), WINDUP_CURVE);
+    const breath = Math.max(0, Math.min(1, (t - (ms + WINDUP_HOLD_MS - WINDUP_HUSH_MS)) / (WINDUP_HUSH_MS - WINDUP_STILL_MS)));
+    const hush = breath * breath * breath * (breath * (breath * 6 - 15) + 10);
+    return slow * (1 - hush * (1 - WINDUP_HUSH_SLOW));
   }
   // The bomb that will blow: one of the copies riding the belt, chosen so that
   // it has ridden to somewhere near the middle by the end of the wind-up.
@@ -2728,11 +3510,10 @@
     const par = st.parade;
     if (!par || !par.showing || !par.cars.length || !par.spacing || !par.target) return false;
     const probe = par.cars[0];
-    const floor = fx.canvas.parentElement.getBoundingClientRect();
-    const zoom = floor.width / (fx.canvas.parentElement.offsetWidth || 1) || 1;
-    const bay = par.bay.getBoundingClientRect();
-    const art = (probe.img || probe.el).getBoundingClientRect();
-    if (!art.height) return false;
+    spareChar(fx);
+    const lie = measureBomb(st, fx, hit);
+    if (!lie) return false;
+    const { art, zoom } = lie;
     // Where it will be when it blows: anywhere along the belt, with equal
     // chance, from one edge of the picture to the other (still in view). One
     // that blows soon after coming into view gets less time to build than one
@@ -2747,12 +3528,44 @@
     for (let t = 0; t < hit.ms + WINDUP_HOLD_MS; t += 10) ride += par.target * windupSlow(t, hit.ms) * 10;
     const k = Math.round((landing - probe.x - ride) / par.spacing);
     hit.carX = probe.x + k * par.spacing;
+    return true;
+  }
+  // Where the bombs stand in the play area, and how big they are: measured
+  // when a bomb is picked, and again if the window changes size while that
+  // bomb is still to blow (or blowing).
+  function measureBomb(st, fx, hit) {
+    const par = st.parade;
+    if (!par || !par.cars.length) return null;
+    if (st.depth) clearDepth(st);                    // measured with every layer where it belongs
+    // (And on a bomb that is as the game draws it: not the one swelling and
+    // shaking, and not turned to the camera.)
+    const probe = par.cars.find((car) => !car.hold) || par.cars[0];
+    probe.el.style.transform = `translate(${probe.x.toFixed(2)}px)`;
+    const floor = fx.canvas.parentElement.getBoundingClientRect();
+    const zoom = floor.width / (fx.canvas.parentElement.offsetWidth || 1) || 1;
+    const bay = par.bay.getBoundingClientRect();
+    const art = (probe.img || probe.el).getBoundingClientRect();
+    if (!art.height) return null;
     hit.bayX = ((bay.left + bay.right) / 2 - floor.left) / zoom;
     hit.y = ((art.top + art.bottom) / 2 - floor.top) / zoom;
     hit.base = (art.bottom - floor.top) / zoom;
     hit.bw = art.width / zoom;
     hit.bh = art.height / zoom;
-    return true;
+    hit.sizeKey = `${fx.w}|${fx.h}`;
+    if ((!par.shade || par.shadeKey !== hit.sizeKey) && probe.img) {
+      // Where a bomb's shadow lies: under its picture, a little wider than it.
+      const box = probe.el.getBoundingClientRect();
+      par.shadeKey = hit.sizeKey;
+      par.shade = {
+        display: '',
+        left: ((art.left - box.left) / zoom - hit.bw * 0.04).toFixed(1) + 'px',
+        width: (hit.bw * 1.08).toFixed(1) + 'px',
+        top: ((art.bottom - box.top) / zoom - hit.bh * 0.13).toFixed(1) + 'px',
+        height: (hit.bh * 0.24).toFixed(1) + 'px',
+      };
+      for (const car of par.cars) if (car.shade) Object.assign(car.shade.style, par.shade);
+    }
+    return { art, zoom };
   }
   function runHit(st, fx, w, h, dt, on) {
     if (!on) {
@@ -2805,7 +3618,16 @@
         if (Math.abs(landing) > room || (early && Math.abs(landing - want) > par.spacing * 0.6)) hit.carX -= Math.round((landing - want) / par.spacing) * par.spacing;
       }
     }
-    if (hit.riding && hit.phase !== 'release') hit.x = hit.bayX + hit.carX;
+    // (The window has changed size under it: where the bombs stand has to be found again.)
+    if (hit.riding && hit.sizeKey && hit.sizeKey !== `${fx.w}|${fx.h}`) measureBomb(st, fx, hit);
+    if (hit.riding && hit.phase !== 'release') {
+      // (Where the bomb itself is, not where the sums say it should have got
+      // to: over a long build the two could come apart, and the blast with them.)
+      const on = st.parade && st.parade.spacing && st.parade.cars.find((c) => Math.abs(c.x - hit.carX) < st.parade.spacing / 2);
+      if (on) hit.carX = on.x;
+      hit.x = hit.bayX + hit.carX;
+      st.camCar = hit.carX;                          // (which bomb the camera is on: see updateParade)
+    }
     // The camera closes in on the bomb and stays with it (see updateCam, which
     // does the moving, softly).
     const originX = Math.max(0, Math.min(w, hit.x));
@@ -2883,13 +3705,12 @@
       if (car && car.img) {
         const swell = 1 + charge * charge * (0.15 + 0.09 * throb) + 0.02 * charge * throb;
         ride.scale = 1 + (swell - 1) * (1 - 1.3 * hush);
-        const shiver = 5 * charge * charge * charge * (1 - hush);
-        ride.x = (Math.sin(hit.t * 0.145) * 0.6 + Math.sin(hit.t * 0.211 + 1) * 0.4) * shiver;
-        ride.y = (Math.sin(hit.t * 0.173 + 2) * 0.6 + Math.sin(hit.t * 0.237 + 3) * 0.4) * shiver;
-        car.el.style.scale = ride.scale.toFixed(3);
-        car.el.style.translate = shiver < 0.05 ? '' : `${ride.x.toFixed(2)}px ${ride.y.toFixed(2)}px`;
+        const shiver = BOMB_SHIVER * (hit.bw || 250) * charge * charge * charge * (1 - hush);
+        ride.x = (Math.sin(hit.t * 0.062) * 0.6 + Math.sin(hit.t * 0.097 + 1) * 0.4) * shiver * 0.3;     // (hardly at all sideways: it is travelling that way already)
+        ride.y = (Math.sin(hit.t * 0.071 + 2) * 0.6 + Math.sin(hit.t * 0.109 + 3) * 0.4) * shiver;
+        car.ride = ride;                               // (applied where the bomb is placed: see updateParade)
         // The heat in it, on the bomb's own picture, with a glow hugging its outline.
-        car.el.style.filter = `brightness(${(1 + 2.6 * charge * charge * (0.88 + 0.12 * throb) + 5 * hush).toFixed(2)}) ` +
+        car.el.style.filter = skipping.has('glow') ? '' : `brightness(${(1 + 2.6 * charge * charge * (0.88 + 0.12 * throb) + 5 * hush).toFixed(2)}) ` +
           `saturate(${(1 + 0.8 * charge).toFixed(2)}) ` +
           `drop-shadow(0 0 ${(4 + 18 * charge).toFixed(1)}px rgba(255,${Math.round(120 + 110 * charge)},60,${(0.9 * charge).toFixed(2)}))`;
       }
@@ -2906,20 +3727,38 @@
         };
         ctx.globalCompositeOperation = 'lighter';
         onBomb();
-        // Where it has just been: fading echoes behind it, long while it still
-        // moves fast, closing up as time slows.
-        if (car && car.img && Math.abs(speed) > 0.02) {
+        // Its afterimage: bright as it is, it stays on the eye a moment, where
+        // it was in the picture (not on the belt) a few hundredths of a second
+        // ago. Held steady in frame it sits right on the bomb; where the
+        // camera lets the bomb slip, it lags that much behind. Far from the
+        // bomb, nothing of it is left to see.
+        if (car && car.img) {
           if (hit.echoOf !== car.img) {
             hit.echoOf = car.img;
             const m = new DOMMatrixReadOnly(getComputedStyle(car.img).transform);
             hit.echo = { a: m.a, b: m.b, c: m.c, d: m.d, w: car.img.offsetWidth, h: car.img.offsetHeight };
+            hit.seenAt = [];
           }
           const echo = hit.echo;
-          const strength = Math.min(1, Math.abs(speed) * 3) * (0.3 + 0.7 * charge);
-          for (let k = 4; k >= 1; k--) {
+          const view = st.camNow ? seen(st.camNow, 0) : { z: 1, tx: 0, ty: 0 };
+          const stamp = performance.now();
+          const was = hit.seenAt;
+          was.push({ at: stamp, x: view.tx + view.z * (hit.x + ride.x), y: view.ty + view.z * (hit.y + ride.y) });
+          while (was.length > 2 && stamp - was[1].at > AFTERIMAGE_MS[AFTERIMAGE_MS.length - 1]) was.shift();
+          const strength = 0.25 + 0.75 * charge;
+          for (let k = AFTERIMAGE_MS.length - 1; k >= 0; k--) {
+            // (Where it was that long ago: the last place noted before then.)
+            let then = null;
+            for (let n = was.length - 1; n >= 0 && !then; n--) if (stamp - was[n].at >= AFTERIMAGE_MS[k]) then = was[n];
+            if (!then) continue;
+            const x = (then.x - view.tx) / view.z;
+            const y = (then.y - view.ty) / view.z;
+            const off = Math.hypot(x - hit.x, y - hit.y);
+            const near = 1 - off / (bw * AFTERIMAGE_REACH);
+            if (near <= 0 || off < 0.3) continue;
             ctx.save();
-            ctx.globalAlpha = 0.24 * (1 - k / 5) * strength;
-            ctx.translate(hit.x - speed * k * 70, hit.y);
+            ctx.globalAlpha = 0.26 * (1 - (k + 1) / (AFTERIMAGE_MS.length + 1)) * strength * near;
+            ctx.translate(x, y);
             ctx.transform(echo.a, echo.b, echo.c, echo.d, 0, 0);
             ctx.drawImage(car.img, -echo.w / 2, -echo.h / 2, echo.w, echo.h);
             ctx.restore();
@@ -3114,6 +3953,7 @@
           }
         }
         drawImpactFrame(st, ctx, hit, w, h, frame);
+        if (fx.impact && fx.impact.ctx === ctx) spareBar(ctx, st, fx.impact.dpr, 0);     // (the drawing, too, keeps off the bar)
         return;
       }
       // The blast itself: the bomb is gone, the explosion starts where it was,
@@ -3139,11 +3979,21 @@
       const scale = Math.sqrt((w * h) / (640 * 440));
       const moving = hit.riding && st.parade ? st.parade.target || 0 : 0;
       const carry = Math.max(-AFTER_CARRY_MAX * scale, Math.min(AFTER_CARRY_MAX * scale, moving * AFTER_CARRY));
-      startAftermath(fx, hit, w, h, carry);
-      fx.list[fx.list.length - 1].vx = carry * BOOM_CARRY;
+      const blast = fx.list[fx.list.length - 1];
+      blast.after = startAftermath(fx, hit, w, h, carry);
+      addChar(st, fx, hit, blast.after);
+      blast.vx = carry * BOOM_CARRY;
+      // Where it will tear open, and when: here and there over the fireball, the last of them near its end.
+      blast.holes = Array.from({ length: BOOM_HOLES }, (_, i) => ({
+        start: BOOM_TEAR_FROM + (BOOM_GONE_BY - 0.3 - BOOM_TEAR_FROM) * Math.pow((i + Math.random() * 0.8) / BOOM_HOLES, 0.85),
+        span: 0.26, u: 0.5 + (Math.random() + Math.random() - 1) * 0.3, v: 0.1 + Math.random() * 0.72,
+        size: 0.17 + Math.random() * 0.13, rot: Math.random() * 6.283, sprite: Math.floor(Math.random() * 5), open: false,
+      }));
       // Its smoke ends up under the top: more hangs there for a while, most of it above the blast.
       st.smokeSurge = Math.min(AFTER_TOP_SMOKE * 1.5, (st.smokeSurge || 0) + AFTER_TOP_SMOKE * (AFTER_SHORT + (1 - AFTER_SHORT) * (hit.power === undefined ? 1 : hit.power)));
       st.smokeAt = hit.x / w;
+      st.smokeGustAge = 0;
+      st.smokeGustPower = AFTER_SHORT + (1 - AFTER_SHORT) * (hit.power === undefined ? 1 : hit.power);
       // (A shake still under way is restarted, keeping the window's true place.)
       st.shake = Object.assign(st.shake || {}, { hold: false, age: 0, a: Math.random() * 6.28, b: Math.random() * 6.28 });
       Object.assign(hit, { phase: 'release', t: 0 });
@@ -3181,7 +4031,6 @@
     const heatTarget = st.farming && st.speed >= STATIONARY_FROM ? 1 : 0;
     st.heat = Math.max(0, Math.min(1, st.heat + ((heatTarget ? 1 : -1) * Math.min(dt, 34)) / EASE_MS));
     st.heatFor = heatTarget ? st.heatFor + Math.min(dt, 100) : 0;
-    updateSmoke(st, dt * st.slow);
     if (!booms) {
       resetHit(st);
       // Leaving the MAX modes clears the explosions at once rather than letting
@@ -3192,21 +4041,39 @@
       }
     }
     if (!booms && st.tint <= 0 && st.heat <= 0) {
+      lowerBar(st);
+      if (st.promoted) {
+        for (const el of st.promoted) el.style.willChange = '';
+        st.promoted = null;
+      }
       if (st.fx && st.fx.canvas.style.display !== 'none') {
         st.fx.list.length = 0;
         st.fx.after = null;
-        for (const row of [st.fx.frontFire, st.fx.backFire]) {
+        for (const row of [st.fx.frontFire, st.fx.nearFire, st.fx.backFire]) {
           row.fires.length = 0;
           row.carry = 0;
         }
         if (st.fx.back) {
           st.fx.back.canvas.style.display = 'none';
+          if (st.fx.walled) {
+            st.fx.walled.style.backgroundClip = '';
+            st.fx.walled = null;
+          }
           if (st.fx.back.upper) st.fx.back.upper.style.display = 'none';
         }
         st.fx.sparks.length = 0;
         st.fx.sparkCarry = 0;
         st.fx.canvas.style.display = 'none';
+        if (st.fx.front) st.fx.front.canvas.style.display = 'none';
+        if (st.fx.nearest) st.fx.nearest.canvas.style.display = 'none';
       }
+      // What a blast has left on the wall is still there with everything else
+      // gone, and goes on fading at its own pace.
+      if (st.fx && st.fx.back && st.fx.chars && st.fx.chars.length) {
+        drawChars(st, st.fx, st.fx.back, Math.min(dt, 100));
+        return true;
+      }
+      if (st.fx && st.fx.char && st.fx.char.shown) drawChars(st, st.fx, st.fx.back, 0);     // (the last of it gone: put away)
       return !!st.shake;        // a shake under way still has to be finished
     }
     const fx = ensureFx(st);
@@ -3217,9 +4084,10 @@
     const floor = canvas.parentElement;
     const topbar = floor.querySelector('.bos-bombsquad-topbar');
     const top = topbar ? topbar.offsetHeight : 0;
+    if (BAR_ON_TOP && topbar) raiseBar(st, topbar);
     const w = floor.clientWidth;
     const h = floor.clientHeight;
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = resFor(w, h, RES_SHARP_PX);
     if (fx.w !== w || fx.h !== h || fx.top !== top || fx.dpr !== dpr) {
       Object.assign(fx, { w, h, top, dpr });
       canvas.style.top = '0px';
@@ -3236,17 +4104,27 @@
     runHit(st, fx, w, h, dt, booms && boom.state === 'ready');
     const fdt = dt * st.slow;
 
+    unclip(ctx);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
+    showOnly(ctx, st, 0);
     if (st.tint > 0) {
-      // The top bar gets only a share of the play area's wash.
-      ctx.fillStyle = `rgba(${TINT_COLOR}, ${(TINT_ALPHA * TINT_TOPBAR * st.tint).toFixed(3)})`;
-      ctx.fillRect(0, 0, w, top);
+      // (The top bar is washed like everything else.)
       ctx.fillStyle = `rgba(${TINT_COLOR}, ${(TINT_ALPHA * st.tint).toFixed(3)})`;
-      ctx.fillRect(0, top, w, h - top);
+      ctx.fillRect(0, 0, w, h);
     }
     let back = null;
     let frontFire = null;
+    // The fire along the bottom and the sparks rising from it are nearer the
+    // lens than anything else. While the camera is in close they go on a
+    // layer of their own, which can then move (and blur) by itself.
+    // (Two layers: some of it is nearer the lens than the rest.)
+    const near = st.camNow ? ensureFront(fx, 'front', st, w, h, dpr) : ctx;
+    const nearest = st.camNow ? ensureFront(fx, 'nearest', st, w, h, dpr) : ctx;
+    if (!st.camNow && fx.front && fx.front.canvas.style.display !== 'none') {
+      fx.front.canvas.style.display = 'none';
+      if (fx.nearest) fx.nearest.canvas.style.display = 'none';
+    }
     // Fire, in two rows: one along the bottom edge in front of everything, and
     // one behind the belt and the bombs, standing on the belt's top edge. The
     // explosions come between the two.
@@ -3256,20 +4134,48 @@
       const fireScale = Math.sqrt((w * h) / FIRE_REF_AREA) * (tintTarget >= 1 ? FIRE_BIGGER_AT_PLUS_MINUS : 1);
       const wanted = Math.max(4, (FIRE_ACTIVE * w) / (520 * fireScale));
       const strength = ease(st.heat);
-      frontFire = () => runFireRow(fx.frontFire, ctx, w, h, fireScale, wanted, fdt, !!heatTarget, strength);
+      frontFire = () => {
+        if (skipping.has('front')) return;
+        runFireRow(fx.frontFire, near, w, h, fireScale, wanted * (1 - NEAR_SHARE), fdt, !!heatTarget, strength);
+        runFireRow(fx.nearFire, nearest, w, h, fireScale, wanted * NEAR_SHARE, fdt, !!heatTarget, strength);
+      };
       back = ensureBackFire(st, fx);
+      // The wall's top edge is where the belt area's own dark edge ends, and
+      // nowhere else, with the camera out or in. (The game paints the wall's
+      // picture under that dark edge as well, where a hairline of it shows
+      // through, lighter than either side: here it stops at the edge.)
+      if (back && fx.walled !== back.canvas.parentElement) {
+        if (fx.walled) fx.walled.style.backgroundClip = '';
+        fx.walled = back.canvas.parentElement;
+        fx.walled.style.backgroundClip = 'padding-box';
+      }
       if (back) {
-        back.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        back.ctx.clearRect(0, 0, back.w, back.h);
-        drawScorch(fx, back.ctx, back.left, back.h);
-        runFireRow(fx.backFire, back.ctx, back.w, back.h, fireScale, wanted, fdt, !!heatTarget, strength);
-        // The same flames again, continued above the belt area.
-        back.upperCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        back.upperCtx.clearRect(0, 0, back.w, back.upperH);
-        drawScorch(fx, back.upperCtx, back.left, back.upperH + back.h);
-        runFireRow(fx.backFire, back.upperCtx, back.w, back.upperH + back.h, fireScale, wanted, fdt, false, strength, true);
-        drawAfterSmoke(fx, back.ctx, back.left, back.h);
-        drawAfterSmoke(fx, back.upperCtx, back.left, back.upperH + back.h);
+        // (Both layers are measured from the top of the window: see ensureBackFire.)
+        const ground = back.upperH + back.h;
+        back.whole = !!st.depth;
+        unclip(back.ctx);
+        back.ctx.setTransform(back.dpr, 0, 0, back.dpr, (back.pad || 0) * back.dpr, 0);
+        back.ctx.clearRect(-(back.pad || 0), 0, back.w + (back.pad || 0) * 2, ground);
+        if (back.whole) showOnly(back.ctx, st, DEPTH_BACK_PX, back.left, 0);
+        else {
+          // (Only the part in the belt area can be seen.)
+          back.ctx.save();
+          back.ctx.beginPath();
+          back.ctx.rect(0, back.upperH, back.w, back.h);
+          back.ctx.clip();
+          clipped.add(back.ctx);
+        }
+        runFireRow(fx.backFire, back.ctx, back.w, ground, fireScale, wanted, fdt, !!heatTarget, strength);
+        drawAfterSmoke(fx, back.ctx, back.left, ground);
+        drawChars(st, fx, back, fdt);
+        if (!back.whole) {
+          // The same flames again, continued above the belt area.
+          unclip(back.upperCtx);
+          back.upperCtx.setTransform(back.dpr, 0, 0, back.dpr, 0, 0);
+          back.upperCtx.clearRect(0, 0, back.w, back.upperH);
+          runFireRow(fx.backFire, back.upperCtx, back.w, ground, fireScale, wanted, fdt, false, strength, true);
+          drawAfterSmoke(fx, back.upperCtx, back.left, ground);
+        }
       }
     }
     for (let i = list.length - 1; i >= 0; i--) {
@@ -3291,22 +4197,48 @@
       const at = (t * e.life) % boom.total;
       while (index < boom.ends.length - 1 && boom.ends[index] <= at) index++;
       const height = (e.width * boom.h) / boom.w;
-      const left = Math.min(1, (1 - t) / 0.5);       // (the second half of the animation, which the slowing makes most of its time on screen)
+      // The staged blast is eaten away (see tornFrame), thinning as the
+      // holes spread; the others fade over the second half of the animation
+      // (which the slowing makes most of their time on screen).
+      if (e.holes && t >= BOOM_GONE_BY) {
+        list.splice(i, 1);
+        continue;
+      }
+      const left = e.holes ? Math.min(1, (BOOM_GONE_BY - t) / 0.34) : Math.min(1, (1 - t) / 0.5);
       const alpha = left * left * (3 - 2 * left);
+      const frame = tornFrame(boom, index, e, t);
+      if (e.holes && e.after) {
+        // In each hole as it opens: a puff of the smoke the fire there has turned into.
+        const k = e.after.k;
+        for (const hole of e.holes) {
+          if (t <= hole.start) break;
+          if (hole.open) continue;
+          hole.open = true;
+          e.after.puffs.push({
+            x: e.x - e.width / 2 + hole.u * e.width, y: e.y - height / 2 + hole.v * height,
+            vx: (hole.u - 0.5) * 0.02 * k, carry: e.vx || 0, vy: -0.012 * k, climb: (0.05 + Math.random() * 0.05) * k,
+            rot: hole.rot, spin: (Math.random() - 0.5) * 0.0007, size: hole.size * e.width * 1.15,
+            born: e.after.age, lean: (Math.random() - 0.5) * 0.02 * k, torn: true,
+            life: (AFTER_SMOKE_MS[0] + Math.random() * (AFTER_SMOKE_MS[1] - AFTER_SMOKE_MS[0])) * 0.85,
+            sprite: hole.sprite, sway: Math.random() * 6.283,
+          });
+        }
+      }
       if (e.behind && back) {
         // On the back row's two layers (which meet at the top of the belt
         // area), over its flames, rising from just below the belt's top edge.
         const x = e.x - back.left - e.width / 2;
-        for (const [bctx, ground] of [[back.ctx, back.h], [back.upperCtx, back.upperH + back.h]]) {
+        const ground = back.upperH + back.h;
+        for (const bctx of back.whole ? [back.ctx] : [back.ctx, back.upperCtx]) {
           bctx.globalAlpha = alpha;
-          bctx.drawImage(boom.frames[index], x, ground + height * BIG_BOOM_BELOW - height, e.width, height);
+          bctx.drawImage(frame, x, ground + height * BIG_BOOM_BELOW - height, e.width, height);
           bctx.globalAlpha = 1;
         }
         continue;
       }
       ctx.globalCompositeOperation = 'source-over';
       ctx.globalAlpha = alpha;
-      ctx.drawImage(boom.frames[index], e.x - e.width / 2, e.y - height / 2, e.width, height);
+      ctx.drawImage(frame, e.x - e.width / 2, e.y - height / 2, e.width, height);
       ctx.globalAlpha = 1;
     }
     // What the staged blasts have left behind: light and smoke here, between
@@ -3318,57 +4250,203 @@
     runAftermath(fx, ctx, fdt, beltStep, true);
     // Sparks: born along the bottom edge, they rise, drift and flicker, slow down
     // and burn out. New ones only appear while a MAX mode is on; the ones
-    // already flying fade with the fire.
+    // already flying fade with the fire. Each is at a distance of its own,
+    // somewhere among the flames, and is seen from the camera accordingly;
+    // and the smaller it is, the faster the hot air carries it (and the
+    // sooner it is burnt up).
     const sparks = fx.sparks;
+    const lift = (size) => Math.max(0.7, Math.min(3.2, Math.sqrt(SPARK_USUAL_PX / size)));
     if (heatTarget && st.heatFor >= SPARKS_AFTER_MS) {
       fx.sparkCarry += (SPARKS_PER_SEC * (w / 640) * fdt) / 1000;
       while (fx.sparkCarry >= 1) {
         fx.sparkCarry -= 1;
         if (sparks.length >= SPARKS_MAX) continue;
+        const size = 1.2 + Math.random() * 2.2;
         sparks.push({
           x: Math.random() * w,
           y: h + 2,
           vx: (Math.random() - 0.5) * 90,
-          vy: -(0.35 + Math.random() * 0.75) * h,          // px per second: most of the height in about a second
+          vy: -(0.35 + Math.random() * 0.75) * h * lift(size),   // px per second: most of the height in about a second
           wobble: Math.random() * Math.PI * 2,
-          size: 1.2 + Math.random() * 2.2,
+          d: SPARK_DEPTH_PX[0] + Math.random() * (SPARK_DEPTH_PX[1] - SPARK_DEPTH_PX[0]),
+          size,
+          // (The smaller of these too want the camera a little way in.)
+          from: size < SPARK_FAR_PX ? 0.01 + 0.09 * ((SPARK_FAR_PX - size) / (SPARK_FAR_PX - 1.2)) : undefined,
           age: 0,
           life: 700 + Math.random() * 1100,
         });
       }
     }
+    // The smallest of them cannot be made out from where the game is played.
+    // With the camera in they can: the bigger of them first, the finest only
+    // right up close. (They are there only while the camera is.)
+    const cam = st.camNow;
+    const closeness = cam ? Math.min(1, Math.pow((cam.u || 0) * CAM_NEAR_PX, 1 / CAM_APPROACH)) : 0;
+    if (cam && heatTarget && SPARKS_TINY > 0) {
+      const most = Math.round(SPARKS_TINY * (w / 640));
+      let tiny = fx.tinyCount || 0;
+      // (A good many at once when the camera sets out, then as fast as they burn up.)
+      fx.tinyCarry = fx.tinyWas ? (fx.tinyCarry || 0) + (most * fdt) / 900 : most * 0.7;
+      fx.tinyWas = true;
+      while (fx.tinyCarry >= 1 && tiny < most) {
+        fx.tinyCarry -= 1;
+        tiny++;
+        const size = SPARK_TINY_PX[0] + Math.random() * Math.random() * (SPARK_TINY_PX[1] - SPARK_TINY_PX[0]);
+        const life = (500 + Math.random() * 900) * (0.45 + 0.55 * (size / SPARK_TINY_PX[1]));
+        sparks.push({
+          x: Math.random() * w,
+          y: h * (0.3 + 0.72 * Math.random()),
+          vx: (Math.random() - 0.5) * 120,
+          vy: -(0.3 + Math.random() * 0.5) * h * lift(size),
+          wobble: Math.random() * Math.PI * 2,
+          d: SPARK_DEPTH_PX[0] * 0.3 + Math.random() * (SPARK_DEPTH_PX[1] - SPARK_DEPTH_PX[0] * 0.3),
+          size,
+          tiny: true,
+          // (How close the camera has to be before this one shows.)
+          from: 0.05 + 0.7 * (1 - (size - SPARK_TINY_PX[0]) / (SPARK_TINY_PX[1] - SPARK_TINY_PX[0])),
+          age: Math.random() * life * 0.3,
+          life,
+        });
+      }
+      if (fx.tinyCarry > 3) fx.tinyCarry = 3;
+    } else if (!cam) {
+      fx.tinyWas = false;
+    }
     if (sparks.length) {
       ctx.globalCompositeOperation = 'lighter';
+      near.globalCompositeOperation = 'lighter';
+      nearest.globalCompositeOperation = 'lighter';
       const seconds = fdt / 1000;
+      // The three layers they may be drawn on, nearest the lens last.
+      const subject = cam && seen(cam, 0);
+      const front = cam && seen(cam, DEPTH_FRONT_PX);
+      const lens = cam && seen(cam, DEPTH_NEAR_PX);
+      let tiny = 0;
       for (let i = sparks.length - 1; i >= 0; i--) {
         const p = sparks[i];
         p.age += fdt;
         const t = p.age / p.life;
-        if (t >= 1 || p.y < -4) {
+        if (t >= 1 || p.y < -4 || (p.tiny && !cam)) {
           sparks.splice(i, 1);
           continue;
         }
+        if (p.tiny) tiny++;
         p.wobble += seconds * 7;
         p.vy *= 1 - 0.6 * seconds;                         // air drag: they slow as they climb
         p.x += (p.vx + Math.sin(p.wobble) * 35) * seconds;
         p.y += p.vy * seconds;
-        const glow = (1 - t) * (0.75 + 0.25 * Math.sin(p.wobble * 3)) * Math.min(1, st.heat * 2);
+        let glow = (1 - t) * (0.75 + 0.25 * Math.sin(p.wobble * 3)) * Math.min(1, st.heat * 2);
+        if (p.from !== undefined) {
+          glow *= Math.max(0, Math.min(1, (closeness - p.from) / (p.tiny ? 0.22 : 0.1))) * (p.tiny ? Math.min(1, t * 8) : 1);
+          if (glow <= 0.01) continue;
+        }
+        let on = ctx;
+        let x = p.x;
+        let y = p.y;
+        let k = 1;
+        if (cam) {
+          // Seen at its own distance, on whichever layer is nearest that.
+          const view = seen(cam, p.d);
+          const base = p.d < (DEPTH_FRONT_PX + DEPTH_NEAR_PX) / 2 ? lens : p.d < DEPTH_FRONT_PX / 2 ? front : subject;
+          on = base === lens ? nearest : base === front ? near : ctx;
+          x = (view.tx + view.z * p.x - base.tx) / base.z;
+          y = (view.ty + view.z * p.y - base.ty) / base.z;
+          k = view.z / base.z;
+        }
         // White-hot at first, cooling through yellow to orange-red.
         const green = Math.round(235 - 150 * t);
         const blue = Math.round(170 * (1 - t) * (1 - t));
-        ctx.fillStyle = `rgba(255, ${green}, ${blue}, ${Math.max(0, glow).toFixed(3)})`;
-        const size = p.size * (1 - 0.5 * t);
+        on.fillStyle = `rgba(255, ${green}, ${blue}, ${Math.max(0, glow).toFixed(3)})`;
+        const size = p.size * (1 - 0.5 * t) * k;
         // A short streak along the direction of travel.
-        ctx.fillRect(p.x - size / 2, p.y - size / 2, size, size * 2.2);
+        on.fillRect(x - size / 2, y - size / 2, size, size * 2.2);
       }
+      fx.tinyCount = tiny;
+    } else {
+      fx.tinyCount = 0;
     }
     ctx.globalCompositeOperation = 'source-over';
+    near.globalCompositeOperation = 'source-over';
+    nearest.globalCompositeOperation = 'source-over';
+    spareBar(ctx, st, dpr, 0, 0, 0, false, st.tint > 0 ? Math.min(1, TINT_ALPHA * st.tint) : 0);
+    if (near !== ctx) spareBar(near, st, fx.front.dpr, DEPTH_FRONT_PX);
+    if (nearest !== ctx && nearest !== near) spareBar(nearest, st, fx.nearest.dpr, DEPTH_NEAR_PX);
+    if (back && !back.whole) spareBar(back.upperCtx, st, back.dpr, 0, back.left, 0, true);
     return true;
   }
 
+  // See QUALITY_STEPS. Judged a second and a half at a time.
+  const pace = { since: 0, n: 0, raw: 0, work: 0, screen: 16.7, rest: 0, good: 0, need: 3, upAt: 0 };
+  function setQuality(at, now, why) {
+    qualityAt = Math.max(0, Math.min(QUALITY_STEPS.length - 1, at));
+    quality = QUALITY_STEPS[qualityAt];
+    renderLevel = quality < 0.45 ? 2 : quality < 0.75 ? 1 : 0;
+    pace.rest = now + 1500;                          // (the change itself costs a picture or two: not counted)
+    pace.since = 0;
+    pace.good = 0;
+    log(`effects now at ${Math.round(quality * 100)}% (${why})`);
+  }
+  function watchPace(raw, work, now, scene, blast) {
+    // (The blast itself is a few heavy pictures, and is over: nothing is
+    // judged by those. Nor are the effects made finer again in the middle of
+    // a camera move, where the change would show.)
+    if (blast) pace.rest = Math.max(pace.rest, now + 700);
+    if (document.hidden || raw > 400 || now < pace.rest || probe) return;       // (nothing is adjusted while it is being measured)
+    if (raw >= FRAME_MIN_MS && raw < pace.screen) pace.screen = raw;
+    if (!pace.since) Object.assign(pace, { since: now, n: 0, raw: 0, work: 0 });
+    pace.n++;
+    pace.raw += raw;
+    pace.work += work;
+    if (now - pace.since < 1500 || pace.n < 8) return;
+    const every = pace.raw / pace.n;
+    const spent = pace.work / pace.n;
+    pace.since = 0;
+    const late = every > pace.screen * FRAME_LATE + 1;
+    if ((late || spent > FRAME_WORK_MS) && qualityAt < QUALITY_STEPS.length - 1) {
+      // (Having just gone up and straight back down: slower to try that again.)
+      if (now - pace.upAt < 12000) pace.need = Math.min(40, pace.need * 2);
+      setQuality(qualityAt + 1, now, late ? `a picture every ${every.toFixed(1)} ms` : `${spent.toFixed(1)} ms of script a picture`);
+    } else if (!late && spent < FRAME_WORK_MS * 0.55 && every < pace.screen * 1.12 + 1 && qualityAt > 0 && !scene) {
+      if (++pace.good >= pace.need) {
+        pace.upAt = now;
+        setQuality(qualityAt - 1, now, 'room to spare');
+      }
+    } else {
+      pace.good = 0;
+    }
+  }
+  // How drawing is keeping up, for the console: the time between pictures
+  // (the screen's own pace is the best there can be) and how much of it this
+  // script took. Slow pictures with little of it the script's: the graphics
+  // card is what is behind.
+  const told = { since: 0, n: 0, sum: 0, worst: 0, late: 0, work: 0, workWorst: 0 };
+  function reportPace(raw, work, now) {
+    if (document.hidden || raw > 400) return;
+    if (!told.since) told.since = now;
+    told.n++;
+    told.sum += raw;
+    told.worst = Math.max(told.worst, raw);
+    if (raw > 25) told.late++;
+    told.work += work;
+    told.workWorst = Math.max(told.workWorst, work);
+    if (now - told.since < PACE_REPORT_MS) return;
+    const size = [...states.values()].filter((st) => st.heat > 0 && st.fx).map((st) => `${Math.round(st.fx.w)}x${Math.round(st.fx.h)}`).join(', ');
+    log(`drawing: a picture every ${(told.sum / told.n).toFixed(1)} ms (worst ${told.worst.toFixed(0)}, ${told.late} of ${told.n} late); ` +
+      `of that the script ${(told.work / told.n).toFixed(1)} ms (worst ${told.workWorst.toFixed(0)}); effects at ${Math.round(quality * 100)}%; ${size} at ${window.devicePixelRatio || 1}x`);
+    Object.assign(told, { since: 0, n: 0, sum: 0, worst: 0, late: 0, work: 0, workWorst: 0 });
+  }
   function frame(now) {
-    const dt = Math.min(100, now - lastFrame);
+    if (now - lastFrame < FRAME_MIN_MS) {            // (a fast screen: this one is sat out)
+      rafId = nativeRaf.call(window, frame);
+      return;
+    }
+    const began = performance.now();
+    const raw = now - lastFrame;
+    const dt = Math.min(100, raw);
+    if (probe) probeFrame(raw, now, [...states.values()].some((st) => st.camNow));
     lastFrame = now;
+    let hot = false;
+    for (const st of states.values()) if (st.heat > 0) hot = true;
     hue = (hue + (HUE_SPEED * dt) / 1000) % 360;
     let busy = false;
     for (const st of states.values()) {
@@ -3415,8 +4493,21 @@
       if (updateParade(st, now, dt * st.slow)) busy = true;
       if (updateFx(st, dt)) busy = true;
       if (updateCam(st, dt)) busy = true;
+      // (After the camera has moved, not before: it is drawn to where things are on this frame, not the last.)
+      updateSmoke(st, skipping.has('smoke') ? 0 : dt * st.slow, skipping.has('smoke'));
       applyLook(st);
       if (st.farming || st.mix > 0) busy = true;
+    }
+    if (hot) {
+      const work = performance.now() - began;
+      let scene = false;
+      let blast = false;
+      for (const st of states.values()) {
+        if (st.camNow) scene = true;
+        if (st.impactFilter) blast = true;
+      }
+      watchPace(raw, work, now, scene, blast);
+      if (PACE_REPORT_MS) reportPace(raw, work, now);
     }
     rafId = busy ? nativeRaf.call(window, frame) : 0;
   }
@@ -3434,9 +4525,9 @@
     let now = st.camNow;
     if (!now) {
       if (!cam || zoomTo <= 1.0005) return false;
-      now = st.camNow = { z: 1, tx: 0, ty: 0, w: cam.w, h: cam.h, stages: [[1, 0, 0], [1, 0, 0], [1, 0, 0]], t: 0, hand: Math.random() * 100, v: 0, lastBx: null };
+      now = st.camNow = { z: 1, tx: 0, ty: 0, w: cam.w, h: cam.h, axes: [1, 0, 0].map((p) => ({ p, v: 0, a1: 0, a: 0 })), t: 0, hand: Math.random() * 100, v: 0, lastBx: null };
     }
-    if (cam) Object.assign(now, { w: cam.w, h: cam.h });
+    if (cam) Object.assign(now, { w: cam.w, h: cam.h, bx: clamp(cam.bx, 0, cam.w), by: cam.by });
     // Somebody is holding this camera. They keep the bomb in frame, but not
     // dead centre and not perfectly in step with it: they drift a little, run
     // slightly ahead of its movement or fall behind it, and their push-in is
@@ -3449,8 +4540,9 @@
     }
     const wander = (f1, f2, at) => Math.sin(now.t * f1 + now.hand + at) * 0.6 + Math.sin(now.t * f2 + (now.hand + at) * 1.7) * 0.4;
     const held = Math.max(0, Math.min(1, (zoomTo - 1) / (WINDUP_ZOOM - 1)));
-    const offX = held * (CAM_WANDER_PX * wander(0.0013, 0.0031, 0) + now.v * CAM_LAG_MS * wander(0.0009, 0.0021, 2));
-    const offY = held * CAM_WANDER_PX * 0.6 * wander(0.0011, 0.0027, 4);
+    const drift = CAM_WANDER_PX * (now.w / 640);     // (the same share of the picture whatever its size)
+    const offX = held * (drift * wander(0.0013, 0.0031, 0) + now.v * CAM_LAG_MS * wander(0.0009, 0.0021, 2));
+    const offY = held * drift * 0.6 * wander(0.0011, 0.0027, 4);
     const zoomHeld = zoomTo + held * 0.012 * wander(0.0007, 0.0019, 6);
     // The bomb kept low in the picture, as far as the push-in leaves room to
     // move without showing past the picture's edges.
@@ -3469,41 +4561,563 @@
       cam ? within(now.w * 0.5 - zoomHeld * cam.bx + offX, now.w - zoomHeld * now.w) : 0,
       cam ? within(now.h * 0.78 - zoomHeld * cam.by + offY, now.h - zoomHeld * now.h) : 0,
     ];
-    const k = 1 - Math.exp(-dt / (CAM_SMOOTH_MS / now.stages.length));
-    for (const stage of now.stages) {
-      for (let i = 0; i < 3; i++) stage[i] += (to[i] - stage[i]) * k;
-      to = stage;
+    // Each of the three (how far in, where across, where up and down) is
+    // drawn towards where it should be as by a damped spring; the pull is
+    // capped, softly, and reaches the camera through two soft stages. So its
+    // acceleration has a ceiling, and neither that nor its rate of change
+    // ever steps, whatever the target does (jumping to another bomb included).
+    const pull = 2.16 / CAM_SMOOTH_MS;
+    const most = [CAM_ACCEL_ZOOM / 1e6, (CAM_ACCEL * now.w) / 1e6, (CAM_ACCEL * now.w) / 1e6];
+    for (let left = dt; left > 0; left -= 4) {
+      const h = Math.min(4, left);
+      const k = 1 - Math.exp(-h / CAM_PUSH_MS);
+      for (let i = 0; i < 3; i++) {
+        const axis = now.axes[i];
+        const want = pull * pull * (to[i] - axis.p) - 2.6 * pull * axis.v;
+        axis.a1 += (most[i] * Math.tanh(want / most[i]) - axis.a1) * k;
+        axis.a += (axis.a1 - axis.a) * k;
+        axis.v += axis.a * h;
+        axis.p += axis.v * h;
+      }
     }
-    now.z = Math.max(1, to[0]);
-    now.tx = clamp(to[1], now.w - now.z * now.w, 0);
-    now.ty = clamp(to[2], now.h - now.z * now.h, 0);
-    if (zoomTo <= 1.0005 && now.z < 1.002) {
+    now.z = Math.max(1, now.axes[0].p);
+    now.tx = clamp(now.axes[1].p, now.w - now.z * now.w, 0);
+    now.ty = clamp(now.axes[2].p, now.h - now.z * now.h, 0);
+    if (zoomTo <= 1.0005 && now.z < 1.0002) {
       st.camNow = null;
       return false;
     }
     return true;
   }
+  // The camera. Seen from close the scene has depth, so the push-in and the
+  // pan are not put on the window's contents as one sheet: each layer takes
+  // its own share. Far things (the panel with the question) hardly move and
+  // go soft; the fire behind the bombs moves almost with them; the fire in
+  // front of the lens moves more than they do, out of focus. The belt tips
+  // back to lie like a floor, the bombs either side of the one being followed
+  // angle away, and each casts a shadow on the belt.
+  // With the camera back at rest everything is exactly as the game laid it out.
+  // How the camera sees something that stands `deep` px behind the bombs:
+  // how big, where (as a scale about, and a shift of, the play area's
+  // corner), and how far out of focus.
+  function seen(cam, deep) {
+    const u = cam.u || 0;                            // one over the camera's distance from the bombs
+    const fall = Math.max(0.3, 1 + deep * u);
+    const z = cam.z / fall;
+    // What it looks straight at is in the middle of the picture, and stays
+    // there; everything else closes in on that point or spreads from it.
+    const cx = (cam.w / 2 - cam.tx) / cam.z;
+    const cy = (cam.h / 2 - cam.ty) / cam.z;
+    return { z, tx: cam.w / 2 - z * cx, ty: cam.h / 2 - z * cy, soft: (cam.z * Math.abs(deep) * u) / fall };
+  }
+  let concrete = null;
+  function concreteTiles() {
+    if (concrete) return concrete;
+    const rnd = Math.random;
+    // Noise that repeats: a grid of random values, smoothed between, wrapping round at the edges.
+    const noise = (cells) => {
+      const grid = Array.from({ length: cells * cells }, () => rnd() * 2 - 1);
+      return (u, v) => {
+        const x = u * cells;
+        const y = v * cells;
+        const x0 = Math.floor(x);
+        const y0 = Math.floor(y);
+        let fx = x - x0;
+        let fy = y - y0;
+        fx = fx * fx * (3 - 2 * fx);
+        fy = fy * fy * (3 - 2 * fy);
+        const at = (i, j) => grid[(((j % cells) + cells) % cells) * cells + (((i % cells) + cells) % cells)];
+        const top = at(x0, y0) + (at(x0 + 1, y0) - at(x0, y0)) * fx;
+        const low = at(x0, y0 + 1) + (at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * fx;
+        return top + (low - top) * fy;
+      };
+    };
+    const make = (size, shade, marks) => {
+      const c = document.createElement('canvas');
+      c.width = c.height = size;
+      const g = c.getContext('2d');
+      const img = g.createImageData(size, size);
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          // Darker than the flat grey: black, so much; lighter: white, so much.
+          const v = shade(x / size, y / size);
+          const i = (y * size + x) * 4;
+          img.data[i] = img.data[i + 1] = img.data[i + 2] = v < 0 ? 0 : 255;
+          img.data[i + 3] = Math.min(255, Math.abs(v) * 255);
+        }
+      }
+      g.putImageData(img, 0, 0);
+      // (Whatever is drawn on it is drawn nine times over, so that it carries on across the edges.)
+      marks(g, size, (draw) => {
+        for (const dx of [-size, 0, size]) {
+          for (const dy of [-size, 0, size]) {
+            g.save();
+            g.translate(dx, dy);
+            draw();
+            g.restore();
+          }
+        }
+      });
+      return c.toDataURL();
+    };
+    const big = noise(3);
+    const mid = noise(7);
+    const small = noise(17);
+    const coarse = make(256, (u, v) => (big(u, v) * 0.5 + mid(u, v) * 0.32 + small(u, v) * 0.18) * 0.34, (g, size, all) => {
+      // Where water has run down it.
+      for (let i = 0; i < 6; i++) {
+        const x = rnd() * size;
+        const y = rnd() * size;
+        const wide = 4 + rnd() * 14;
+        const tall = size * (0.25 + 0.5 * rnd());
+        const dark = 0.05 + 0.07 * rnd();
+        all(() => {
+          const run = g.createLinearGradient(0, y, 0, y + tall);
+          run.addColorStop(0, `rgba(20,18,16,${dark})`);
+          run.addColorStop(1, 'rgba(20,18,16,0)');
+          g.fillStyle = run;
+          g.beginPath();
+          g.ellipse(x, y + tall / 2, wide / 2, tall / 2, 0, 0, 6.283);
+          g.fill();
+        });
+      }
+    });
+    const grainy = noise(40);
+    const gritty = noise(90);
+    const fine = make(256, (u, v) => (rnd() - 0.5) * 0.2 + gritty(u, v) * 0.2 + grainy(u, v) * 0.14, (g, size, all) => {
+      // Pores, where air was caught in it: small dark pits, lit on their lower lip.
+      for (let i = 0; i < 150; i++) {
+        const x = rnd() * size;
+        const y = rnd() * size;
+        const r = 0.6 + rnd() * rnd() * 3.2;
+        const dark = 0.4 + 0.4 * rnd();
+        all(() => {
+          g.fillStyle = `rgba(255,255,255,${dark * 0.35})`;
+          g.beginPath();
+          g.arc(x, y + r * 0.45, r, 0, 6.283);
+          g.fill();
+          g.fillStyle = `rgba(12,12,12,${dark})`;
+          g.beginPath();
+          g.arc(x, y, r, 0, 6.283);
+          g.fill();
+        });
+      }
+      // Hairline cracks, wandering.
+      for (let i = 0; i < 3; i++) {
+        const path = [];
+        let x = rnd() * size;
+        let y = rnd() * size;
+        let a = rnd() * 6.283;
+        for (let n = 0; n < 26; n++) {
+          path.push([x, y]);
+          a += (rnd() - 0.5) * 0.9;
+          x += Math.cos(a) * 5;
+          y += Math.sin(a) * 5;
+        }
+        all(() => {
+          g.strokeStyle = 'rgba(15,15,15,0.42)';
+          g.lineWidth = 0.9;
+          g.beginPath();
+          path.forEach(([px, py], n) => (n ? g.lineTo(px, py) : g.moveTo(px, py)));
+          g.stroke();
+        });
+      }
+    });
+    // Its top edge, which from far off is a ruled line: broken and worn, close
+    // to, with pieces out of it.
+    const rim = document.createElement('canvas');
+    rim.width = 1024;
+    rim.height = 32;
+    const edge = rim.getContext('2d');
+    const worn = noise(7);
+    const rough = noise(45);
+    const sandy = noise(170);
+    // (Pieces out of it: each so wide and so deep, with its deepest point somewhere along it.)
+    const chips = [];
+    for (let x = 6; x < rim.width - 40;) {
+      const wide = 5 + rnd() * rnd() * 34;
+      chips.push({ x, wide, deep: Math.min(3 + rnd() * rnd() * 17, wide * 0.8), low: 0.2 + 0.6 * rnd() });
+      x += wide + 3 + rnd() * rnd() * 110;
+    }
+    edge.fillStyle = '#000';
+    edge.beginPath();
+    edge.moveTo(0, 0);
+    for (let x = 0; x <= rim.width; x++) {
+      const u = (x % rim.width) / rim.width;
+      let y = 6.5 + worn(u, 0.3) * 2.2 + rough(u, 0.6) * 1.6 + sandy(u, 0.8) * 0.9;
+      for (const chip of chips) {
+        const at = (x - chip.x) / chip.wide;
+        if (at <= 0 || at >= 1) continue;
+        // (Broken out, not cut: steep sides, an uneven floor.)
+        y += chip.deep * Math.min(1, (at / chip.low) * 1.9, ((1 - at) / (1 - chip.low)) * 1.9) * (0.72 + 0.28 * rough(u * 3, 0.2) + 0.12 * rnd());
+      }
+      edge.lineTo(x, Math.max(4.5, y));
+    }
+    edge.lineTo(rim.width, 0);
+    edge.fill();
+    concrete = { coarse, fine, rim: rim.toDataURL() };
+    return concrete;
+  }
+  function applyDepth(st, now) {
+    const fx = st.fx;
+    const floor = fx && fx.canvas.isConnected ? fx.canvas.parentElement : null;
+    if (!floor) return;
+    let depth = st.depth;
+    const key = `${fx.w}|${fx.h}`;
+    if (!depth || depth.key !== key) {
+      if (depth) clearDepth(st);
+      depth = st.depth = { key, at: new Map(), bay: floor.querySelector('.bos-bombsquad-bay'), work: floor.querySelector('.bos-bombsquad-work'), top: floor.querySelector('.bos-bombsquad-topbar') };
+      depth.belt = depth.bay && depth.bay.querySelector('.bos-bombsquad-treadmill');     // (what the belt, the game's and this script's, runs in)
+    }
+    const amount = Math.max(0, Math.min(1, (now.z - 1) / (WINDUP_ZOOM - 1)));
+    now.u = Math.pow(amount, CAM_APPROACH) / CAM_NEAR_PX;
+    const layer = (deep) => seen(now, deep);
+    // Where a layer's own box sits in the play area is measured once (before
+    // anything has been moved), so that it can be scaled about the play
+    // area's corner like all the others.
+    const place = (el, to, blur, within) => {
+      if (!el) return;
+      let at = depth.at.get(el);
+      if (!at) {
+        let x = el.offsetLeft;
+        let y = el.offsetTop;
+        for (let box = el.offsetParent; box && box !== floor && floor.contains(box); box = box.offsetParent) {
+          x += box.offsetLeft + box.clientLeft;
+          y += box.offsetTop + box.clientTop;
+        }
+        depth.at.set(el, (at = { x, y, h: el.offsetHeight }));
+        el.style.transformOrigin = `${-x}px ${-y}px`;
+        // (Told that it is about to be moved and resized every frame, the
+        // browser keeps the one drawing of it and moves that. Not told, it
+        // draws the whole layer afresh at every new size: for a window-sized
+        // layer, every frame of the camera's move, the costliest thing here.)
+        el.style.willChange = 'transform';
+      }
+      // (Inside a layer that has itself been moved: only the difference.)
+      const z = within ? to.z / within.z : to.z;
+      const tx = within ? (to.tx - within.tx) / within.z : to.tx;
+      const ty = within ? (to.ty - within.ty) / within.z : to.ty;
+      el.style.scale = z.toFixed(5);
+      el.style.translate = `${tx.toFixed(2)}px ${ty.toFixed(2)}px`;
+      if (blur) {
+        // (In half pixels, so it is not worked out afresh for every hair's breadth of camera movement.)
+        const px = Math.round(LENS_OPENING_PX * to.soft * 2) / 2;
+        const want = px >= 0.5 && !skipping.has('blur') ? `blur(${px}px)` : '';
+        // (Only what there is to blur: the panel itself. All round it is one
+        // flat colour, which looks the same out of focus as in; and the work
+        // of blurring goes by the area blurred.)
+        if (depth.softOn === undefined) {
+          const sheet = el.querySelector('.bos-bombsquad-sheet');
+          const shut = el.querySelector('.bos-bombsquad-shutters');
+          depth.softOn = sheet && (!shut || getComputedStyle(shut).display === 'none') ? sheet : el;
+        }
+        if (depth.softOn.style.filter !== want) depth.softOn.style.filter = want;
+      }
+      return at;
+    };
+    const far = layer(DEPTH_FAR_PX);
+    const subject = layer(0);
+    const behind = layer(DEPTH_BACK_PX);
+    place(depth.work, far, true);
+    if (depth.work && !depth.filled) {
+      // (Smaller than what is in front of it, the far wall would end short
+      // of the window's edges: its own colour carries on around it.)
+      depth.filled = true;
+      depth.floor = fx.canvas.parentElement;
+      depth.floorWas = depth.floor.style.backgroundColor;
+      depth.floor.style.backgroundColor = getComputedStyle(depth.work).backgroundColor;
+    }
+    place(depth.top, layer(DEPTH_TOPBAR_PX), false);     // (never blurred: it is to be read)
+    if (depth.top && !depth.barFilled) {
+      // (Moved sideways by the camera, the bar would end short of the window's
+      // edge: it carries on to either side, by its own length.)
+      depth.barFilled = true;
+      const wide = depth.top.offsetWidth;
+      const colour = getComputedStyle(depth.top).backgroundColor;
+      depth.top.style.boxShadow = `${-wide}px 0 0 0 ${colour}, ${wide}px 0 0 0 ${colour}`;
+    }
+    // The wall stands where the belt ends: at the belt's far edge.
+    if (depth.wallDeep === undefined) {
+      const half = depth.belt ? (depth.belt.offsetHeight / 2) * Math.tan((BELT_LIE_DEG * Math.PI) / 180) : 0;
+      depth.wallDeep = st.wallDeep = Math.min(DEPTH_FAR_PX, Math.max(DEPTH_BACK_PX + 12, half));
+    }
+    const wallAt = layer(depth.wallDeep);
+    place(depth.bay, wallAt, false);
+    if (depth.bay) {
+      // The belt area is the far wall's box; what stands in it is nearer, and
+      // may now reach up out of it.
+      if (!depth.wall) {
+        // (Shrinking, the wall behind the belt would end short of the window's edges: it carries on.)
+        const wall = depth.wall = document.createElement('div');
+        // (Well past every edge: only what is in view is ever drawn, so it costs nothing to be sure.)
+        const far = Math.max(fx.w, fx.h);
+        wall.className = 'bsf-wall';
+        wall.style.cssText = `position:absolute;z-index:-1;pointer-events:none;left:${-far}px;right:${-far}px;top:0;bottom:${-far}px;background:${getComputedStyle(depth.bay).backgroundColor}`;
+        depth.bay.prepend(wall);
+        if (CONCRETE > 0) {
+          const tiles = concreteTiles();
+          depth.concrete = [['fine', CONCRETE_FINE_PX], ['coarse', CONCRETE_COARSE_PX]].map(([kind, px]) => {
+            const el = document.createElement('div');
+            el.className = 'bsf-concrete';
+            el.style.cssText = `position:absolute;z-index:-1;pointer-events:none;left:${-far}px;right:${-far}px;top:0;bottom:${-far}px;opacity:0;will-change:opacity;` +
+              `background:url(${tiles[kind]}) 0 0 / ${px}px ${px}px`;
+            wall.after(el);
+            return { el, kind, shown: '' };
+          });
+          // (In the colour of what is above the wall, so that it is the wall that looks bitten into.)
+          const rim = document.createElement('div');
+          // (Only the bites themselves: nothing of it stands above the wall.)
+          const mask = `url(${tiles.rim}) 0 -2.8px / 640px 20px repeat-x`;
+          rim.className = 'bsf-concrete';
+          rim.style.cssText = `position:absolute;z-index:1;pointer-events:none;left:${-far}px;right:${-far}px;top:0;height:17px;transform:scaleY(0);transform-origin:50% 0;will-change:transform;` +
+            `background:${depth.work ? getComputedStyle(depth.work).backgroundColor : '#2a2a2a'};-webkit-mask:${mask};mask:${mask}`;
+          wall.after(rim);
+          depth.concrete.push({ el: rim, kind: 'coarse', bites: true, shown: '' });
+        }
+        // Where that wall meets the dark above it: everything else that far
+        // off is out of focus, and a razor-sharp line right across the
+        // picture looks like a fault. It is shaded off instead.
+        const edge = depth.horizon = document.createElement('div');
+        const fade = 'linear-gradient(#000, rgba(0,0,0,0.4) 30%, rgba(0,0,0,0.12) 65%, transparent)';
+        edge.className = 'bsf-horizon';
+        edge.style.cssText = `position:absolute;z-index:-1;pointer-events:none;left:${-far}px;right:${-far}px;top:0;height:26px;opacity:var(--bsf-depth,0);` +
+          `background:${depth.work ? getComputedStyle(depth.work).backgroundColor : '#2a2a2a'};-webkit-mask-image:${fade};mask-image:${fade}`;
+        wall.after(edge);
+      }
+      if (!depth.edgeOff) {
+        // (The dark line along the top of the wall is the belt area's own
+        // edge, lying over whatever is behind: the wall takes its place, so
+        // that the wall itself is what comes up over the panel.)
+        depth.edgeOff = true;
+        depth.bay.style.borderTopColor = 'transparent';
+      }
+      depth.bay.style.overflow = 'visible';
+      // (Over the panel, and over the smoke that hangs further back than the
+      // wall; under everything nearer. The same order as with the camera out,
+      // where the fire behind the bombs has its own layer up there: so that
+      // nothing changes places on the frame the camera gets back.)
+      depth.bay.style.zIndex = '25';
+      depth.bay.style.setProperty('--bsf-depth', Math.sqrt(amount).toFixed(3));
+      for (const layer of depth.concrete || []) {
+        // (The big things from half way in; the fine ones only close to.)
+        // (By how close the camera is, and nothing else: in step with it.)
+        const near = layer.kind === 'coarse' ? Math.min(1, amount / 0.6) : Math.max(0, (amount - 0.15) / 0.85);
+        if (layer.bites) {
+          // (The edge is not faded in over the straight one: its bites get
+          // deeper, from nothing, so there is only ever the one edge.)
+          const deep = near.toFixed(3);
+          if (deep !== layer.shown) layer.el.style.transform = `scaleY(${(layer.shown = deep)})`;
+          continue;
+        }
+        const shown = (CONCRETE * near).toFixed(2);
+        if (shown !== layer.shown) layer.el.style.opacity = layer.shown = shown;
+      }
+      for (const kid of depth.bay.children) {
+        if (kid === depth.wall || kid === depth.horizon || kid.classList.contains('bsf-char') || kid.classList.contains('bsf-concrete')) continue;     // (the wall, and what is on it)
+        // (The fire behind the bombs is in two pieces, one above the other: blurred each on
+        // its own they would thin out along the join. It is all but in focus anyway.)
+        const at = place(kid, kid.classList.contains('bsf-fire-back') ? behind : subject, false, wallAt);
+        if (kid === depth.belt) {
+          if (!depth.beltWide && at) {
+            // (Lying back, its far edge is narrower than its near one: it is
+            // made longer both ways, by a whole number of its picture's
+            // repeats, so that neither end comes into view.)
+            const tile = (st.parade && st.parade.tile) || 160;
+            const more = Math.ceil((now.w * 0.3) / tile) * tile;
+            depth.beltWide = more;
+            kid.style.left = `${kid.offsetLeft - more}px`;
+            kid.style.width = `${kid.offsetWidth + more * 2}px`;
+            kid.style.transformOrigin = `${-at.x + more}px ${-at.y}px`;
+          }
+          const lie = (BELT_LIE_DEG * Math.PI) / 180;
+          const px = ((now.w / 2 - now.tx) / now.z).toFixed(1);
+          const py = (at.y + at.h / 2).toFixed(1);
+          const tilt = now.u > 1e-5 && !skipping.has('tilt')
+            ? `translate(${px}px,${py}px) perspective(${(1 / now.u).toFixed(0)}px) rotateX(${BELT_LIE_DEG}deg) scaleY(${(1 / Math.cos(lie)).toFixed(4)}) translate(${-px}px,${-py}px)` : '';
+          // (This script's belt is also being run along: the two are put on it together, in updateParade.)
+          if (st.parade && kid === st.parade.belt) st.beltTilt = tilt;
+          else kid.style.transform = tilt;
+          if (!depth.shade && BELT_SHADE > 0) {
+            // (Further off is dimmer; and the near edge catches the light.)
+            const shade = depth.shade = document.createElement('div');
+            shade.className = 'bsf-belt-shade';
+            shade.style.cssText = 'position:absolute;inset:0;z-index:9;pointer-events:none;opacity:var(--bsf-depth,0);' +
+              `background:linear-gradient(rgba(0,0,0,${BELT_SHADE}), rgba(0,0,0,${(BELT_SHADE * 0.35).toFixed(2)}) 45%, rgba(0,0,0,0) 80%, rgba(255,235,210,0.1))`;
+            kid.appendChild(shade);
+          }
+        }
+      }
+    }
+    place(fx.canvas, subject, false);
+    if (fx.impact) place(fx.impact.canvas, subject, false);
+    if (fx.front) place(fx.front.canvas, layer(DEPTH_FRONT_PX), false);
+    if (fx.nearest) place(fx.nearest.canvas, layer(DEPTH_NEAR_PX), false);
+    // (The smoke's puffs are moved one by one as they are drawn: see updateSmoke. It is soft as it is.)
+    st.camU = now.u;
+    // (How far to the side of the bomb it is on the camera stands: see updateParade.)
+    st.camOff = (now.w / 2 - now.tx) / now.z - (now.bx === undefined ? now.w / 2 : now.bx);
+  }
+  function clearDepth(st) {
+    const depth = st.depth;
+    st.depth = null;
+    st.beltTilt = '';
+    st.camU = 0;
+    if (!depth) return;
+    for (const el of depth.at.keys()) {
+      el.style.transformOrigin = '';
+      // (It stays a layer of its own for as long as the effects are on: made
+      // one afresh at the start of every camera move, and unmade at the end,
+      // each is drawn all over again both times, a jolt at either end.)
+      (st.promoted || (st.promoted = new Set())).add(el);
+      if (el === depth.belt && depth.beltWide) el.style.left = el.style.width = '';
+      el.style.scale = '';
+      el.style.translate = '';
+      el.style.filter = '';
+    }
+    // (The fire above the belt area goes back to its own layer: this frame's is copied across.)
+    const back = st.fx && st.fx.back;
+    if (back && back.whole && back.upper && back.upperCtx) {
+      unclip(back.upperCtx);
+      back.upperCtx.setTransform(1, 0, 0, 1, 0, 0);
+      back.upperCtx.clearRect(0, 0, back.upper.width, back.upper.height);
+      back.upperCtx.drawImage(back.canvas, -Math.round((back.pad || 0) * back.dpr), 0);
+      back.upper.style.display = '';
+      back.whole = false;
+    }
+    if (depth.softOn) depth.softOn.style.filter = '';
+    if (depth.belt) depth.belt.style.transform = '';
+    if (depth.shade) depth.shade.remove();
+    if (depth.floor) depth.floor.style.backgroundColor = depth.floorWas;
+    if (depth.top) depth.top.style.boxShadow = '';
+    if (depth.wall) depth.wall.remove();
+    if (depth.horizon) depth.horizon.remove();
+    for (const layer of depth.concrete || []) layer.el.remove();
+    if (depth.bay) {
+      depth.bay.style.overflow = '';
+      depth.bay.style.borderTopColor = '';
+      depth.bay.style.zIndex = '';
+      depth.bay.style.removeProperty('--bsf-depth');
+    }
+  }
+  // The bend of the wide lens: a filter that redraws the window's contents
+  // with each point taken from a little nearer the lens's centre, the more
+  // so the nearer that centre it is, so that it bulges there and the furthest
+  // corners stay where they are.
+  let lensCount = 0;
+  function lensFilter(st, strength) {
+    const w = st.game.clientWidth;
+    const h = st.game.clientHeight;
+    if (w < 2 || h < 2) return '';
+    let lens = st.lens;
+    if (!lens || lens.w !== w || lens.h !== h || !lens.holder.isConnected) {
+      if (lens) lens.holder.remove();
+      // The map: red says how far sideways to reach, green how far up or down.
+      const mw = 160;
+      const mh = Math.max(2, Math.round((160 * h) / w));
+      const canvas = document.createElement('canvas');
+      canvas.width = mw;
+      canvas.height = mh;
+      const ctx = canvas.getContext('2d');
+      const map = ctx.createImageData(mw, mh);
+      const cx = w / 2;
+      const cy = h * LENS_CENTRE_Y;
+      const reach = Math.pow(Math.max(cx, w - cx), 2) + Math.pow(Math.max(cy, h - cy), 2);   // to the furthest corner
+      // (Each point is taken from between itself and the centre, so nothing from outside the picture is ever needed.)
+      const most = Math.sqrt(reach) * 0.4;
+      for (let y = 0; y < mh; y++) {
+        for (let x = 0; x < mw; x++) {
+          const dx = ((x + 0.5) / mw) * w - cx;
+          const dy = ((y + 0.5) / mh) * h - cy;
+          const pull = -(1 - (dx * dx + dy * dy) / reach);
+          const i = (y * mw + x) * 4;
+          map.data[i] = Math.round(127.5 + (127.5 * dx * pull * LENS_BULGE_SIDE) / most);
+          map.data[i + 1] = Math.round(127.5 + (127.5 * dy * pull) / most);
+          map.data[i + 2] = 128;
+          map.data[i + 3] = 255;
+        }
+      }
+      ctx.putImageData(map, 0, 0);
+      const id = `bsf-lens-${++lensCount}`;
+      const holder = document.createElement('div');
+      holder.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden';
+      holder.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0">' +
+        `<filter id="${id}" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" x="0" y="0" width="${w}" height="${h}">` +
+        `<feImage href="${canvas.toDataURL()}" x="0" y="0" width="${w}" height="${h}" preserveAspectRatio="none" result="map"/>` +
+        '<feDisplacementMap in="SourceGraphic" in2="map" xChannelSelector="R" yChannelSelector="G" scale="0"/></filter></svg>';
+      document.body.appendChild(holder);
+      lens = st.lens = { w, h, id, holder, bend: holder.querySelector('feDisplacementMap'), most, scale: '' };
+    }
+    const scale = (2 * lens.most * LENS_BULGE * strength).toFixed(1);
+    if (scale !== lens.scale) {
+      lens.scale = scale;
+      lens.bend.setAttribute('scale', scale);
+    }
+    return `url(#${lens.id})`;
+  }
   function applyLook(st) {
     const invert = st.invert > 0 ? `invert(${ease(st.invert).toFixed(3)})` : '';
-    const filter = st.impactFilter && invert ? `${st.impactFilter} ${invert}` : st.impactFilter || invert;
-    const now = st.camNow;
-    const zoom = (now ? now.z : 1) * st.shakeZoom;
-    const scale = Math.abs(zoom - 1) < 0.0005 ? '' : zoom.toFixed(4);
-    let tx = st.shakeX || 0;
-    let ty = st.shakeY || 0;
-    if (now) {
-      // (Scaled from the top left corner; the shake's own zoom is about the middle.)
-      tx += st.shakeZoom * now.tx + ((1 - st.shakeZoom) * now.w) / 2;
-      ty += st.shakeZoom * now.ty + ((1 - st.shakeZoom) * now.h) / 2;
+    // The impact frames' colour treatment is put on everything under the top
+    // bar, by a sheet laid over all of that which treats what is behind it;
+    // not on the window's contents as a whole, where the bar would be
+    // bleached out along with the rest, for those frames.
+    const impact = skipping.has('impact') ? '' : st.impactFilter;
+    const floor = st.fx && st.fx.canvas.parentElement;
+    if (floor && (impact || st.veil)) {
+      let veil = st.veil;
+      if (impact && (!veil || !veil.isConnected)) {
+        veil = st.veil = document.createElement('div');
+        veil.className = 'bsf-veil';
+        veil.style.cssText = 'position:absolute;left:0;right:0;bottom:0;z-index:34;pointer-events:none;display:none';
+        floor.appendChild(veil);
+      }
+      if (veil && st.veilWas !== impact) {
+        st.veilWas = impact;
+        veil.style.display = impact ? '' : 'none';
+        veil.style.backdropFilter = impact;
+        veil.style.webkitBackdropFilter = impact;
+      }
+      if (veil && impact) {
+        // (From the bar's lower edge down, wherever the camera has the bar just now.)
+        const bar = floor.querySelector('.bos-bombsquad-topbar');
+        const low = bar ? bar.offsetTop + bar.offsetHeight : 0;
+        const view = st.camNow ? seen(st.camNow, DEPTH_TOPBAR_PX) : null;
+        const top = Math.max(0, view ? view.ty + view.z * low : low).toFixed(1) + 'px';
+        if (veil.style.top !== top) veil.style.top = top;
+      }
     }
+    let filter = invert;
+    if (st.camNow) applyDepth(st, st.camNow);
+    else if (st.depth) clearDepth(st);
+    // Whether the lens and the soft focus are in use is settled while the
+    // camera is out, and then holds for the whole of its next move in:
+    // switching either on or off part way (for the impact frames, or because
+    // the effects were made cheaper just then) shows as a flicker, of the
+    // top bar most of all, whose lettering is drawn differently under a filter.
+    if (!st.camNow || st.lensOk === undefined) {
+      // (Never left out to save work: making the effects cheaper only ever makes them coarser.)
+      st.lensOk = true;
+    }
+    const bend = LENS_BULGE > 0 && st.camNow && st.lensOk && !skipping.has('lens') ? st.camU * CAM_NEAR_PX : 0;
+    if (bend > 0.01) {
+      const lens = lensFilter(st, bend);
+      if (lens) filter = filter ? `${filter} ${lens}` : lens;
+    } else if (st.lens && !st.camNow && st.heat <= 0) {      // (kept from one camera move to the next: built once)
+      st.lens.holder.remove();
+      st.lens = null;
+    }
+    // The window's contents as a whole only shake (and that only when the
+    // window is maximised: see updateShake).
+    const scale = Math.abs(st.shakeZoom - 1) < 0.0005 ? '' : st.shakeZoom.toFixed(4);
+    const tx = st.shakeX || 0;
+    const ty = st.shakeY || 0;
     const translate = Math.abs(tx) < 0.05 && Math.abs(ty) < 0.05 ? '' : `${tx.toFixed(2)}px ${ty.toFixed(2)}px`;
-    const look = filter + '|' + scale + '|' + translate + '|' + (now ? 1 : 0);
+    const look = filter + '|' + scale + '|' + translate + '|' + (st.lens ? st.lens.scale : '');
     if (look === st.lookWas) return;
     st.lookWas = look;
     st.game.style.filter = filter;
     st.game.style.scale = scale;
     st.game.style.translate = translate;
-    st.game.style.transformOrigin = now ? '0 0' : '';
+    st.game.style.transformOrigin = '';
   }
   function startAnimating() {
     if (rafId) return;
@@ -3625,6 +5239,10 @@
       // belt can start with bombs in those spots and carry them off, rather than
       // have them vanish.
       const bay = st.game.querySelector('.bos-bombsquad-bay');
+      if (st.depth) {
+        clearDepth(st);                              // (measured with every layer where it belongs)
+        st.camNow = null;
+      }
       const bayBox = bay && bay.getBoundingClientRect();
       st.adopt = { at: performance.now(), xs: [] };
       if (bayBox && bayBox.width) {
