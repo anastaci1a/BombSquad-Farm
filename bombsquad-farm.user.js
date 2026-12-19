@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BombSquad: FARM BUGMONEYS
 // @namespace    bombsquad-farm
-// @version      2.40.1
+// @version      2.68.0
 // @description  Adds a FARM BUGMONEYS button to BugOS BombSquad that solves every bomb automatically.
 // @match        https://28awesomebugs.org/bug-os/
 // @match        https://28awesomebugs.org/bug-os/*
@@ -43,8 +43,45 @@
   // MAX+ and MAX-: one big explosion about every second, rising from the bottom
   // edge, each with a shake of the whole BugOS window.
   const BOOMS_AT = (speed) => speed === SPEED_PLUS || speed === SPEED_MINUS;
-  const BIG_BOOM_EVERY_MS = [600, 1500];
+  const BIG_BOOM_EVERY_MS = [2200, 3800];
+  // Each explosion is staged: a slow-motion wind-up, a few impact frames with
+  // everything frozen, then the blast itself at full speed.
+  const WINDUP_MS = 2200;             // the ease down into slow motion
+  const WINDUP_HOLD_MS = 500;         // ... then this long at the slowest, the bomb crawling, before it blows
+  const WINDUP_SLOW = 0.06;            // how slow things get by the end of the wind-up (1 = normal)
+  const WINDUP_ZOOM = 1.4;           // the view pushes in this far towards the blast
+  const WINDUP_DARKEN = 0.5;           // how dark the edges get
+  const CAM_SMOOTH_MS = 180;           // how softly the camera moves (larger = lazier)
+  const WINDUP_SHORT = 0.45;           // the share of WINDUP_MS a bomb gets when it blows just after coming into view (the full time for one that rides right across)
+  const WINDUP_SHORT_ZOOM = 0.4;       // the share of the push-in a blast with the shortest build gets
+  const AFTER_SHORT = 0.5;             // and the share of the aftermath (smoke, pieces, sparks, scorch) it leaves
+  const SMALL_BLAST_FAST = 1.7;        // the smallest blast and what it leaves play out this many times faster than the biggest
+  const WINDUP_CURVE = 7;              // how early the speed is shed: higher = the bomb that blows is nearer when it starts, and in view for more of it
+  const WINDUP_HUSH_MS = 460;           // the breath drawn in at the end: the build-up crests and rolls over into a tightening, then a beat of stillness
+  const WINDUP_STILL_MS = 60;          // that beat
+  const CAM_WANDER_PX = 9;             // how far the camera drifts off the bomb on its own, as a hand-held one would
+  const CAM_LAG_MS = 160;              // how far it gets ahead of or behind the bomb's movement, in time
+  const IMPACT_FRAME_MS = 45;          // how long each of the five impact frames is held
+  const IMPACT_KICK = 0.6;             // the window's jump on each impact frame, as a share of SHAKE_PX
+  const IMPACT_FLASH = true;           // false: no black/white flash frames (also off when the system asks for reduced motion)
+  const RELEASE_MS = 480;              // white flash, shockwave ring, and time catching up
+  // What the blast leaves behind, once the game's own animation has played.
+  const AFTER_SMOKE_MS = [2800, 4600];  // how long each puff of its smoke hangs about
+  const AFTER_SMOKE_PUFFS = 28;         // puffs in the column and the cap
+  const AFTER_SMOKE_LOW = 0.45;         // the share of that time the puffs lowest in the column get: it clears from the bottom up
+  const AFTER_SMOKE_ALPHA = 0.85;       // how solid the smoke is at its thickest
+  const AFTER_SHRAPNEL = [10, 15];      // pieces of the bomb thrown out
+  const AFTER_SPARK_JETS = [4, 7];      // sparks leave in a few jets rather than evenly all round
+  const AFTER_EMBERS = 30;              // slow glowing specks carried up with the smoke
+  const AFTER_TOP_SMOKE = 1.1;          // how much thicker the smoke at the top gets after the biggest blast (1.1 = just over double), most of all above it
+  const AFTER_TOP_SMOKE_MS = 6500;      // and how long that takes to thin out again
+  const AFTER_SCORCH_MS = 8000;         // the burn it leaves on the wall behind the belt, fading over this
+  const AFTER_SCORCH_ALPHA = 0.6;       // how dark that burn is when fresh
+  const AFTER_GLOW_MS = 1200;           // the blast's light on everything dies away over this
+  const RELEASE_FAST = 1.6;            // for a moment after the blast things run this fast
+  const SLOW_LOOK_MS = 17;             // the numbers and puzzles normally change every frame; slowed, this stretches by exactly the slowdown
   const BIG_BOOM_HEIGHT = [0.95, 1.5]; // of the window's height: a random size, up to well past the top
+  const BIG_BOOM_BEHIND = 0.5;         // share of explosions that go off behind the belt and the bombs, like the back row of fire
   const BIG_BOOM_BELOW = 0.1;          // this much of the picture sits below the bottom edge
   const SHAKE_MS = 850;
   const SHAKE_PX = 32;                 // furthest the window moves
@@ -73,6 +110,7 @@
   // Every MAX mode: faint smoke drifting across the top of the window, over the top bar too.
   const SMOKE_ALPHA = 0.65;            // per layer, at most; the layers overlap
   const SMOKE_DENSER_AT_PLUS_MINUS = 1.7;  // MAX+ and MAX-: the smoke is this many times as dense
+  const SMOKE_PUFFS = 54;              // soft puffs in the smoke at the top, for a window of the usual width
   const SMOKE_DEPTH = 0.55;            // how far down the window the smoke layer reaches
   // The order things start in when a MAX mode comes on: fire at once, then the
   // sparks, then the smoke gathering at the top.
@@ -103,7 +141,7 @@
   const DEBUG = true;          // set to false to silence the console
   const log = (...a) => DEBUG && console.log('%c[BSF]', 'color:#7fd4ff;font-weight:bold', ...a);
   const warn = (...a) => DEBUG && console.warn('[BSF]', ...a);
-  log('userscript loaded, v2.40.1', location.href);
+  log('userscript loaded, v2.68.0', location.href);
 
   // ---- Solver -------------------------------------------------------------
   // Returns { answer, submit } (the answer it entered and the control it clicked to
@@ -200,6 +238,9 @@
       clears: 0,
       extraPayouts: 0,
       scaledTimers: 0,
+      discard: false,      // discard mode: this window's balance is never sent to the wallet
+      balHover: 0,         // balance box hover while shift is held, 0..1
+      balHovered: false,
       payoutFn: null,      // the game's own "bank and pay into the wallet" routine for this window
       hover: 0,            // payout button hover, 0..1
       hovered: false,
@@ -232,6 +273,16 @@
       pace: 1,             // the speed those timers and running animations were started at
       parade: null,        // the MAX belt of bombs: { slot, belt, cars, v, dir, beltX, ... }
       shake: null,
+      slow: 1,             // how fast this window's effects run (the farming itself is never slowed)
+      hueLag: 0,           // how far this window's gradient has fallen behind the shared one, degrees
+      lookAt: 0,
+      lookTick: true,      // whether the numbers and puzzles may change on this frame
+      balanceReal: null,   // the latest balance text the game wrote
+      balanceDirty: false, // ... and whether it is still to be shown
+      impactFilter: '',    // colour treatment of the current impact frame
+      fxZoom: 1,
+      shakeZoom: 1,
+      lookWas: '',
       heatFor: 0,          // ms the MAX look has been on (0 when off)
       heat: 0,             // 0..1, eased: fire, sparks and smoke of the MAX modes
       smoke: null,
@@ -294,12 +345,39 @@
   // briefly shows a fourth figure and widens the box. Any such text is rewritten
   // in the corrected form as soon as the game writes it, before it is drawn.
   const SUFFIX_VALUE = new Map(SUFFIXES.map((sfx, i) => [sfx.toUpperCase(), Math.pow(10, i * 3)]));
-  function tidyBalance(balance) {
-    const text = balance.textContent;
+  function tidyText(text) {
     const m = /^(-?)\$(\d+(?:\.\d+)?)([A-Za-z]+)$/.exec(text);
-    if (!m || !SUFFIX_VALUE.has(m[3].toUpperCase())) return;
-    const fixed = formatMoney((m[1] ? -1 : 1) * Number(m[2]) * SUFFIX_VALUE.get(m[3].toUpperCase()));
-    if (fixed !== text) balance.textContent = fixed;
+    if (!m || !SUFFIX_VALUE.has(m[3].toUpperCase())) return text;
+    return formatMoney((m[1] ? -1 : 1) * Number(m[2]) * SUFFIX_VALUE.get(m[3].toUpperCase()));
+  }
+  function tidyBalance(balance) {
+    const text = textContentGet.call(balance);
+    const fixed = tidyText(text);
+    if (fixed !== text) textContentSet.call(balance, fixed);
+  }
+  // The game writes the balance far more often than the screen is drawn. While a
+  // window is farming, each write is only noted, and the latest one is put on
+  // screen once per frame (or less often while the window is in slow motion, so
+  // that the number visibly slows down too). Reading the balance always gives
+  // the latest value.
+  function shadowBalance(st, balance) {
+    Object.defineProperty(balance, 'textContent', {
+      configurable: true,
+      get() { return st.balanceDirty ? st.balanceReal : textContentGet.call(this); },
+      set(value) {
+        st.balanceReal = String(value);
+        if (st.farming && rafId) st.balanceDirty = true;
+        else {
+          st.balanceDirty = false;
+          textContentSet.call(this, tidyText(st.balanceReal));
+        }
+      },
+    });
+  }
+  function showBalance(st) {
+    if (!st.balanceDirty) return;
+    st.balanceDirty = false;
+    textContentSet.call(st.ui.balance, tidyText(st.balanceReal));
   }
   const balanceObserver = new MutationObserver((records) => {
     const seen = new Set();
@@ -457,16 +535,9 @@
   // of a burst those writes are caught and only the last one is kept, then
   // written for real once at the end. Returns the function that ends it.
   const textContentGet = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent').get;
+  const textContentSet = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent').set;
   function quietWrites(st, lcd) {
-    const balance = st.ui && st.ui.balance;
-    let balanceText = null;
-    if (balance) {
-      Object.defineProperty(balance, 'textContent', {
-        configurable: true,
-        get() { return balanceText !== null ? balanceText : textContentGet.call(this); },
-        set(value) { balanceText = String(value); },
-      });
-    }
+    // (The balance needs nothing here: its writes are already only noted, see shadowBalance.)
     if (lcd) {
       // The display already says what each of these writes would make it say.
       Object.defineProperty(lcd, 'textContent', { configurable: true, get() { return textContentGet.call(this); }, set() {} });
@@ -474,10 +545,6 @@
       Object.defineProperty(lcd, 'replaceChildren', { configurable: true, value() {} });
     }
     return () => {
-      if (balance) {
-        delete balance.textContent;
-        if (balanceText !== null) balance.textContent = balanceText;
-      }
       if (lcd) {
         delete lcd.textContent;
         delete lcd.className;
@@ -805,9 +872,58 @@
   // a page-unload listener when it opens. That registration is noted here, per
   // window, so the payout button can call the same routine on demand. Nothing
   // else about the listener is changed.
-  const payoutFns = new WeakMap();
+  const payoutFns = new WeakMap();      // game element -> its "bank and pay" routine
+  const payRoutines = new WeakMap();    // that routine -> { game, wrapper }
   let payoutSource = null;
+
+  // Discard mode (shift-click the balance). The game's "pay" step takes the
+  // banked amount, sets it to zero, and only then goes to the wallet, reading it
+  // from the browser's storage first. While a discarding window is running that
+  // step, storage reads fail and storage writes do nothing: the step stops right
+  // after zeroing the amount, so the balance is gone and nothing reaches the
+  // wallet, the bills or the bank statement. Nothing else is touched, and at
+  // every other moment storage works exactly as normal.
+  let voidWallet = 0;
+  const VOIDED = { toString() { return '[BSF] balance discarded'; } };
+  for (const name of ['getItem', 'setItem', 'removeItem', 'clear']) {
+    const native = Storage.prototype[name];
+    Storage.prototype[name] = function (...args) {
+      if (voidWallet > 0) {
+        if (name === 'getItem') throw VOIDED;
+        return undefined;
+      }
+      return native.apply(this, args);
+    };
+  }
+  // Runs one of a window's "bank and pay" calls: as it is, or with the wallet
+  // out of reach if that window is discarding.
+  function runPay(game, call) {
+    const st = states.get(game);
+    if (!st || !st.discard) return call();
+    voidWallet += 1;
+    try {
+      return call();
+    } catch (err) {
+      if (err !== VOIDED) throw err;
+      return undefined;
+    } finally {
+      voidWallet -= 1;
+      log(`#${st.id}`, 'balance discarded (discard mode): nothing was sent to the wallet');
+    }
+  }
+  function payWrapper(game, listener) {
+    let info = payRoutines.get(listener);
+    if (!info) {
+      info = { game, wrapper(...args) { return runPay(game, () => listener.apply(this, args)); } };
+      payRoutines.set(listener, info);
+    }
+    return info.wrapper;
+  }
+  // The routine runs in three places: when the page unloads (the listeners the
+  // window registers, noted and wrapped here), when the window is closed (see
+  // the next block), and from the payout button.
   const nativeAddEventListener = window.addEventListener;
+  const nativeRemoveEventListener = window.removeEventListener;
   window.addEventListener = function (type, listener, ...rest) {
     try {
       if (type === 'pagehide' && typeof listener === 'function') {
@@ -818,21 +934,145 @@
         const source = fnSource.call(listener);
         if (fresh.length && (!payoutSource || source === payoutSource)) {
           payoutSource = source;
-          payoutFns.set(fresh[fresh.length - 1], listener);
+          const game = fresh[fresh.length - 1];
+          payoutFns.set(game, listener);
+          listener = payWrapper(game, listener);
         }
+      } else if (type === 'beforeunload' && payRoutines.has(listener)) {
+        listener = payRoutines.get(listener).wrapper;
       }
     } catch (err) { /* never break the page's listeners */ }
     return nativeAddEventListener.call(this || window, type, listener, ...rest);
   };
+  window.removeEventListener = function (type, listener, ...rest) {
+    if ((type === 'pagehide' || type === 'beforeunload') && payRoutines.has(listener)) {
+      listener = payRoutines.get(listener).wrapper;
+    }
+    return nativeRemoveEventListener.call(this || window, type, listener, ...rest);
+  };
+  // Closing a window: BugOS calls the "destroy" routine the game leaves on the
+  // window's app object. Catching that one assignment gives the same control
+  // over a close, and the app object itself, which is what sets the window's
+  // title (title bar and taskbar).
+  const appContexts = new WeakMap();    // game element -> the window's app object
+  try {
+    Object.defineProperty(Object.prototype, '_bombSquadDestroy', {
+      configurable: true,
+      enumerable: false,
+      get() { return undefined; },
+      set(fn) {
+        let value = fn;
+        try {
+          const game = this && this.container && typeof this.container.querySelector === 'function' &&
+            this.container.querySelector('.bos-bombsquad');
+          if (game && typeof fn === 'function') {
+            appContexts.set(game, this);
+            value = function (...args) { return runPay(game, () => fn.apply(this, args)); };
+          }
+        } catch (err) { /* leave the routine as the game made it */ }
+        Object.defineProperty(this, '_bombSquadDestroy', { value, writable: true, configurable: true, enumerable: true });
+      },
+    });
+  } catch (err) {
+    warn('could not watch for windows closing; discard mode will not cover closing a window', err);
+  }
   function payOut(st) {
     const fn = st.payoutFn || payoutFns.get(st.game);
     if (!fn) {
       warn(`#${st.id}`, 'no payout routine captured for this window (it was opened before the script loaded); close and reopen the window');
       return;
     }
-    log(`#${st.id}`, 'paying out', st.ui.balance.textContent, '(plus anything banked earlier in this window)');
-    runAs(st, () => fn.call(window, new Event('pagehide')));
+    log(`#${st.id}`, st.discard ? 'discarding' : 'paying out', st.ui.balance.textContent, '(plus anything banked earlier in this window)');
+    runAs(st, () => runPay(st.game, () => fn.call(window, new Event('pagehide'))));
   }
+  // Discard mode on or off for one window: its title gains a "*", and the payout
+  // arrow becomes a bin.
+  function setDiscard(st, on) {
+    st.discard = on;
+    const { payout } = st.ui;
+    payout.querySelector('.bsf-icon-pay').style.display = on ? 'none' : '';
+    payout.querySelector('.bsf-icon-bin').style.display = on ? '' : 'none';
+    payout.title = on ? 'Discard this window\'s balance (nothing goes to your wallet)' : 'Pay this window\'s balance into your wallet now';
+    payout.setAttribute('aria-label', on ? 'Discard balance' : 'Pay out');
+    const title = on ? 'BombSquad*' : 'BombSquad';
+    const ctx = appContexts.get(st.game);
+    if (ctx && typeof ctx.setTitle === 'function') {
+      ctx.setTitle(title);
+    } else {
+      // Opened before the script loaded: only the title bar's text can be reached.
+      const win = st.game.closest('.bos-window');
+      const label = win && [...win.querySelectorAll('.bos-window-titlebar *, .title-bar *')]
+        .find((el) => !el.children.length && /^BombSquad\*?$/.test(el.textContent.trim()));
+      if (label) label.textContent = title;
+      warn(`#${st.id}`, 'this window was opened before the script loaded: its taskbar entry keeps the old title, and closing it will still pay out. Reopen the window for full discard mode.');
+    }
+    log(`#${st.id}`, 'discard mode', on ? 'ON: this window\'s balance will never be sent to the wallet' : 'OFF');
+    st.needsPaint = true;
+    startAnimating();
+  }
+  // Shift makes the balance clickable (in every window, while it is held).
+  let shiftHeld = false;
+  function setShift(held) {
+    if (held === shiftHeld) return;
+    shiftHeld = held;
+    log('shift', held ? 'held: the balance is clickable' : 'released');
+    for (const st of states.values()) {
+      if (!st.ui) continue;
+      st.ui.balance.style.cursor = held ? 'pointer' : '';
+      st.needsPaint = true;
+    }
+    startAnimating();
+  }
+  // All of this is watched on the window itself, ahead of the page: BugOS can
+  // hold back clicks, hovers and key presses and replay copies of them later
+  // (its "lag"), and the balance must not depend on those copies.
+  function balanceAt(event) {
+    for (const st of states.values()) {
+      if (!st.ui || !st.ui.balance.isConnected) continue;
+      const box = st.ui.balance.getBoundingClientRect();
+      if (event.clientX < box.left || event.clientX >= box.right || event.clientY < box.top || event.clientY >= box.bottom) continue;
+      // ... and it has to be this window's balance that is on top there.
+      const top = document.elementFromPoint(event.clientX, event.clientY);
+      if (top && (top === st.ui.balance || st.ui.balance.contains(top))) return st;
+    }
+    return null;
+  }
+  function trackPointer(event) {
+    if (event.__bugOsLagged) return;                 // a replayed copy
+    setShift(event.shiftKey);
+    const over = balanceAt(event);
+    for (const st of states.values()) {
+      const hovered = st === over;
+      if (st.balHovered === hovered) continue;
+      st.balHovered = hovered;
+      startAnimating();
+    }
+  }
+  for (const type of ['mousemove', 'pointermove', 'mousedown', 'pointerdown', 'mouseup', 'pointerup']) {
+    nativeAddEventListener.call(window, type, (event) => {
+      trackPointer(event);
+      // No text selection (or window dragging) from a shift-press on the balance.
+      if (type.endsWith('down') && event.shiftKey && !event.__bugOsLagged && balanceAt(event)) event.preventDefault();
+    }, true);
+  }
+  nativeAddEventListener.call(window, 'click', (event) => {
+    if (event.__bugOsLagged || !event.shiftKey || event.button !== 0) return;
+    const st = balanceAt(event);
+    if (!st) return;
+    // Ours alone: nothing else on the page gets this click, now or replayed.
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    log(`#${st.id}`, 'shift-click on the balance');
+    setDiscard(st, !st.discard);
+  }, true);
+  for (const type of ['keydown', 'keyup']) {
+    nativeAddEventListener.call(window, type, (event) => {
+      if (event.__bugOsLagged) return;
+      if (event.key === 'Shift') setShift(type === 'keydown');
+      else setShift(event.shiftKey);
+    }, true);
+  }
+  nativeAddEventListener.call(window, 'blur', () => setShift(false), true);
 
   // The game asks for animation frames only to start its belt-slide animations.
   // At MAX nothing slides, and thousands of those requests a second would pile up
@@ -1096,6 +1336,7 @@
     par.v += Math.max(-turn, Math.min(turn, target - par.v));
 
     const step = par.v * dt;
+    par.step = step;
     par.beltX += step;
     const limit = par.edge + par.spacing + 1;
     let min = Infinity;
@@ -1128,7 +1369,7 @@
     }
 
     // The latest bomb timer, copied onto every bomb while a MAX mode is running.
-    const timer = want ? st.game.querySelector(`${REAL_SLOT} .bos-bombsquad-timer-pad`) : null;
+    const timer = want && st.lookTick ? st.game.querySelector(`${REAL_SLOT} .bos-bombsquad-timer-pad`) : null;
     for (const car of par.cars) {
       car.el.style.transform = `translate(${car.x.toFixed(2)}px)`;
       if (timer) {
@@ -1236,6 +1477,7 @@
     const { balance, payout, btn, speedBtn, rates, stop } = st.ui;
     const mix = st.mix;
     const m = ease(mix);
+    const hueNow = (hue - st.hueLag + 360) % 360;
     // The payout button only exists while farming. When it is absent the balance
     // box is wider by exactly its width, so the button to their right stays put
     // and the balance text (left-aligned at the same padding) does not move.
@@ -1244,7 +1486,7 @@
     balance.style.minWidth = st.balanceBase + (negative ? st.minusWidth : 0) + (mix > 0 ? 0 : st.payoutWidth) + 'px';
     payout.firstChild.style.opacity = String(m);
     const parts = [
-      { el: balance, bg: BAL_BG, text: BAL_TEXT },
+      { el: balance, bg: BAL_BG, text: BAL_TEXT, tint: ease(st.balHover) },
       { el: payout, bg: BAL_BG, text: BAL_TEXT, tint: ease(st.hover) },
       { el: btn, bg: BTN_BG, text: BTN_TEXT },
     ];
@@ -1253,14 +1495,19 @@
         for (const prop of ['backgroundImage', 'backgroundSize', 'backgroundPosition', 'backgroundRepeat',
           'backgroundOrigin', 'color']) el.style[prop] = '';
       }
+      // Not farming: the balance still lightens under a shift-hover.
+      if (st.balHover > 0) {
+        const wash = `rgb(255 255 255 / ${(0.35 * ease(st.balHover)).toFixed(3)})`;
+        balance.style.backgroundImage = `linear-gradient(${wash}, ${wash})`;
+      }
     } else {
       // Wide spreads need intermediate stops, or the two ends would blend straight
       // across instead of going round the colour wheel.
       const steps = Math.max(1, Math.ceil(st.hueGap / 30));
       const stops = (bg) => Array.from({ length: steps + 1 }, (_, k) =>
-        `oklch(${bg.l} ${bg.c} ${((hue + (st.hueGap * k) / steps) % 360).toFixed(2)} / ${m})`).join(', ');
+        `oklch(${bg.l} ${bg.c} ${((hueNow + (st.hueGap * k) / steps) % 360).toFixed(2)} / ${m})`).join(', ');
       // Complement of the colour at the exact centre of the gradient.
-      const hText = (hue + st.hueGap / 2 + 180) % 360;
+      const hText = (hueNow + st.hueGap / 2 + 180) % 360;
       const widths = parts.map(({ el }) => el.offsetWidth);
       const width = widths.reduce((a, b) => a + b, 0);
       const height = Math.max(...parts.map(({ el }) => el.offsetHeight));
@@ -1287,7 +1534,7 @@
       });
     }
 
-    if (st.farming && (st.speed >= STATIONARY_FROM || st.coast)) updateMirror(st);
+    if (st.farming && st.lookTick && (st.speed >= STATIONARY_FROM || st.coast)) updateMirror(st);
 
     // Speed button and rate boxes: only present while farming, same fade.
     for (const el of [speedBtn, ...rates]) {
@@ -1325,7 +1572,7 @@
     canvas.className = 'bsf-fx';
     canvas.style.cssText = 'position:absolute;left:0;top:0;z-index:30;pointer-events:none;display:none';
     floor.appendChild(canvas);
-    st.fx = { canvas, ctx: canvas.getContext('2d'), list: [], sparks: [], sparkCarry: 0, fires: [], fireCarry: 0, w: 0, h: 0 };
+    st.fx = { canvas, ctx: canvas.getContext('2d'), list: [], sparks: [], sparkCarry: 0, frontFire: { fires: [], carry: 0 }, backFire: { fires: [], carry: 0 }, back: null, w: 0, h: 0 };
     return st.fx;
   }
   // Smoke: a few big, soft, slowly drifting puffs in two shades across the top
@@ -1387,14 +1634,6 @@
     }
     return smokeTextures[dark ? 0 : 1];
   }
-  // Three sheets of the texture at different sizes, sliding sideways at
-  // different speeds (one against the others) and bobbing a little.
-  const SMOKE_LAYERS = [
-    { dark: false, tile: 1.6, speed: 10, rise: 16, alpha: 1 },
-    { dark: true, tile: 1.1, speed: -16, rise: 26, alpha: 0.8 },
-    { dark: false, tile: 0.8, speed: 22, rise: 38, alpha: 0.8 },
-    { dark: false, tile: 0.55, speed: -30, rise: 50, alpha: 0.5 },
-  ];
   function updateSmoke(st, dt) {
     let sm = st.smoke;
     if (st.heat <= 0 && st.tint <= 0) {
@@ -1431,33 +1670,66 @@
     // Denser in MAX+ and MAX-, easing over with the colour wash.
     const extra = 1 + (SMOKE_DENSER_AT_PLUS_MINUS - 1) * Math.max(0, Math.min(1, (st.tint - 0.2) / 0.8));
     const strength = ease(st.heat) * Math.min(1, 0.25 + built * 0.75) * Math.min(1, built * 12) * extra;
-    for (const layer of SMOKE_LAYERS) {
-      const texture = smokeTexture(layer.dark);
-      const tileH = h * 0.8 * layer.tile;
-      const tileW = tileH * (texture.width / texture.height);
-      const shift = (((sm.time * layer.speed) % tileW) + tileW) % tileW;
-      // It rises: the sheet slides upwards. Drawn as a repeating pattern, so
-      // there are no joins where one copy of the texture meets the next.
-      const lift = (sm.time * layer.rise) % tileH;
-      sm.patterns = sm.patterns || new Map();
-      let pattern = sm.patterns.get(texture);
-      if (!pattern) sm.patterns.set(texture, (pattern = ctx.createPattern(texture, 'repeat')));
-      pattern.setTransform(new DOMMatrix().translate(shift, -lift).scale(tileW / texture.width, tileH / texture.height));
-      ctx.globalAlpha = Math.min(1, SMOKE_ALPHA * layer.alpha * strength);
-      ctx.fillStyle = pattern;
-      ctx.fillRect(0, 0, w, h);
+    // A bank of soft puffs, pale and dark, more of them towards the top:
+    // each drifts sideways at its own pace, turns slowly, swells and thins,
+    // and climbs until it is out of the top, when another forms lower down.
+    const want = Math.round(SMOKE_PUFFS * Math.max(1, w / 640));
+    sm.bank = sm.bank || [];
+    const fresh = (puff, anywhere) => Object.assign(puff, {
+      x: Math.random() * (w + 240) - 120,
+      y: anywhere ? h * Math.pow(Math.random(), 1.8) * 0.85 : h * (0.45 + Math.random() * 0.4),
+      size: h * (0.3 + Math.random() * 0.45), vx: (Math.random() < 0.5 ? -1 : 1) * (5 + Math.random() * 18),
+      rise: 5 + Math.random() * 14, rot: Math.random() * 6.283, spin: (Math.random() - 0.5) * 0.12,
+      sprite: Math.floor(Math.random() * 5), pale: Math.random() < 0.62, beat: Math.random() * 6.283, pace: 0.25 + Math.random() * 0.5,
+      age: anywhere ? 4 : 0,
+    });
+    while (sm.bank.length < want) sm.bank.push(fresh({}, true));
+    sm.bank.length = want;
+    const step = dt / 1000;
+    // After a blast there is more of it: arriving over a second or so (the
+    // time the column takes to get up here), then thinning out slowly.
+    st.smokeSurge = (st.smokeSurge || 0) * Math.exp(-dt / AFTER_TOP_SMOKE_MS);
+    sm.more = (sm.more || 0) + (st.smokeSurge - (sm.more || 0)) * (1 - Math.exp(-dt / 900));
+    const above = (st.smokeAt === undefined ? 0.5 : st.smokeAt) * w;
+    for (const puff of sm.bank) {
+      puff.age += step;
+      puff.x += puff.vx * step;
+      puff.y -= puff.rise * step;
+      puff.rot += puff.spin * step;
+      if (puff.x < -puff.size) puff.x += w + puff.size * 2;
+      else if (puff.x > w + puff.size) puff.x -= w + puff.size * 2;
+      if (puff.y < -puff.size * 0.35) fresh(puff, false);
+      const breathe = 0.7 + 0.3 * Math.sin(sm.time * puff.pace + puff.beat);
+      const size = puff.size * (0.9 + 0.2 * Math.sin(sm.time * puff.pace * 0.7 + puff.beat * 2));
+      ctx.save();
+      ctx.translate(puff.x, puff.y);
+      ctx.rotate(puff.rot);
+      ctx.scale(1.35, 1);                   // wider than tall: it spreads under the top
+      const near = Math.exp(-Math.pow((puff.x - above) / (w * 0.3), 2));
+      ctx.globalAlpha = Math.min(1, SMOKE_ALPHA * (puff.pale ? 0.62 : 0.5) * strength * breathe * Math.min(1, puff.age / 2.5) * (1 + sm.more * (0.45 + 0.55 * near)));
+      ctx.drawImage(puffSprite(puff.sprite, puff.pale ? 'pale' : false), -size / 2, -size / 2, size, size);
+      ctx.restore();
     }
     ctx.globalAlpha = 1;
+    // It hangs in the same red light as everything under it (this layer lies
+    // over the colour wash, so it is washed here).
+    if (st.tint > 0) {
+      ctx.globalCompositeOperation = 'source-atop';
+      ctx.fillStyle = `rgba(${TINT_COLOR}, ${Math.min(1, TINT_ALPHA * 1.25 * st.tint).toFixed(3)})`;
+      ctx.fillRect(0, 0, w, h);
+      ctx.globalCompositeOperation = 'source-over';
+    }
     // Thin out towards the bottom edge of the layer, so it has no visible end.
     ctx.globalCompositeOperation = 'destination-in';
     // (While it is still gathering, it only reaches part of the way down.)
     const fade = ctx.createLinearGradient(0, 0, 0, h * Math.max(0.1, built));
+    const sag = Math.min(0.3, 0.25 * (sm.more || 0));        // with more of it, it hangs lower
     // Densest at the very top, thinning steadily down to nothing by the middle
     // of the window.
     fade.addColorStop(0, 'rgba(0,0,0,1)');
-    fade.addColorStop(0.25, 'rgba(0,0,0,0.52)');
-    fade.addColorStop(0.55, 'rgba(0,0,0,0.24)');
-    fade.addColorStop(0.8, 'rgba(0,0,0,0.08)');
+    fade.addColorStop(0.25, `rgba(0,0,0,${(0.52 + sag).toFixed(3)})`);
+    fade.addColorStop(0.55, `rgba(0,0,0,${(0.24 + sag).toFixed(3)})`);
+    fade.addColorStop(0.8, `rgba(0,0,0,${(0.08 + sag * 0.6).toFixed(3)})`);
     fade.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = fade;
     ctx.fillRect(0, 0, w, h);
@@ -1468,7 +1740,9 @@
   // depends on where the window is, such as the glass of its title bar, follows
   // along. A maximised window stays put (its edges would show the desktop):
   // there the contents shake instead, slightly zoomed in.
-  function shakeRest(sh) {
+  function shakeRest(sh, st) {
+    st.shakeZoom = 1;
+    st.shakeX = st.shakeY = 0;
     const el = sh.target;
     if (!el) return;
     if (sh.native) {
@@ -1476,8 +1750,7 @@
       if (el.style.left === sh.wroteLeft) el.style.left = Math.round(sh.baseLeft) + 'px';
       if (el.style.top === sh.wroteTop) el.style.top = Math.round(sh.baseTop) + 'px';
     } else {
-      el.style.translate = '';
-      el.style.scale = '';
+      if (el !== st.game) el.style.translate = '';
     }
     sh.target = null;
   }
@@ -1498,7 +1771,7 @@
       (parent && win.offsetWidth >= parent.clientWidth - 2 && win.offsetHeight >= parent.clientHeight - 2);
     const target = maxed ? st.game : win;
     if (sh.target !== target) {
-      shakeRest(sh);
+      shakeRest(sh, st);
       sh.target = target;
       const left = parseFloat(target.style.left);
       const top = parseFloat(target.style.top);
@@ -1523,23 +1796,30 @@
     }
     // Held still (and not running out) while a button is down.
     if (pointerHeld && st.farming) return;
-    sh.age += dt;
-    const t = sh.age / SHAKE_MS;
-    if (t >= 1 || !st.farming) {
-      shakeRest(sh);
-      st.shake = null;
-      return;
+    // Never further than the zoom covers, when it is the contents that move.
+    const room = maxed ? (Math.min(target.offsetWidth, target.offsetHeight) * (SHAKE_MAX_ZOOM - 1)) / 2 : Infinity;
+    let dx;
+    let dy;
+    if (sh.hold && st.farming) {
+      // An impact frame: one hard jump, held for as long as the frame is.
+      const amp = Math.min(SHAKE_PX * IMPACT_KICK, room);
+      dx = sh.hx * amp;
+      dy = sh.hy * amp;
+      if (maxed) st.shakeZoom = SHAKE_MAX_ZOOM;
+    } else {
+      sh.age += dt;
+      const t = sh.age / SHAKE_MS;
+      if (t >= 1 || !st.farming) {
+        shakeRest(sh, st);
+        st.shake = null;
+        return;
+      }
+      const decay = (1 - t) * (1 - t);
+      const amp = Math.min(SHAKE_PX * decay, room);
+      if (maxed) st.shakeZoom = 1 + (SHAKE_MAX_ZOOM - 1) * Math.min(1, decay * 4);
+      dx = Math.sin(sh.age * 0.085 + sh.a) * amp;
+      dy = Math.sin(sh.age * 0.11 + sh.b) * amp;
     }
-    const decay = (1 - t) * (1 - t);
-    let amp = SHAKE_PX * decay;
-    if (maxed) {
-      // Never further than the zoom covers.
-      const room = (Math.min(target.offsetWidth, target.offsetHeight) * (SHAKE_MAX_ZOOM - 1)) / 2;
-      amp = Math.min(amp, room);
-      target.style.scale = String(1 + (SHAKE_MAX_ZOOM - 1) * Math.min(1, decay * 4));
-    }
-    const dx = Math.sin(sh.age * 0.085 + sh.a) * amp;
-    const dy = Math.sin(sh.age * 0.11 + sh.b) * amp;
     if (sh.native) {
       sh.dx = dx;
       sh.dy = dy;
@@ -1548,7 +1828,1281 @@
       sh.wroteLeft = target.style.left;
       sh.wroteTop = target.style.top;
     } else {
-      target.style.translate = `${dx.toFixed(2)}px ${dy.toFixed(2)}px`;
+      if (target === st.game) {
+        // (Its place is set in one go with the camera's, see applyLook.)
+        st.shakeX = dx;
+        st.shakeY = dy;
+      } else {
+        target.style.translate = `${dx.toFixed(2)}px ${dy.toFixed(2)}px`;
+      }
+    }
+  }
+  // One row of fire: each flame plays a short stretch of the burning animation,
+  // fading in and out, so together they never visibly loop. `ground` is the y
+  // the flames stand on; their very base sits just below it, out of view.
+  function runFireRow(row, ctx, w, ground, fireScale, wanted, dt, spawning, strength, drawOnly) {
+    const fire = boom.fire;
+    const fires = row.fires;
+    if (spawning && !drawOnly) {
+      const meanLife = (FIRE_LIFE_MS[0] + FIRE_LIFE_MS[1]) / 2;
+      row.carry += (wanted / meanLife) * dt;
+      // Starting up: put a full row there straight away (it still fades in).
+      if (!fires.length) row.carry = Math.max(row.carry, wanted * 0.7);
+      while (row.carry >= 1) {
+        row.carry -= 1;
+        if (fires.length >= wanted * 2) continue;
+        const life = FIRE_LIFE_MS[0] + Math.random() * (FIRE_LIFE_MS[1] - FIRE_LIFE_MS[0]);
+        fires.push({
+          x: (Math.random() * 1.2 - 0.1) * w,
+          age: 0,
+          life,
+          from: Math.random() * Math.max(0, fire.total - life),
+          width: fireScale * (FIRE_WIDTH_PX[0] + Math.random() * (FIRE_WIDTH_PX[1] - FIRE_WIDTH_PX[0])),
+          flip: Math.random() < 0.5,
+        });
+      }
+    }
+    for (let i = fires.length - 1; i >= 0; i--) {
+      const f = fires[i];
+      if (!drawOnly) f.age += dt;
+      const t = f.age / f.life;
+      if (t >= 1) {
+        if (!drawOnly) fires.splice(i, 1);
+        continue;
+      }
+      const index = Math.min(fire.frames.length - 1, Math.floor((f.from + f.age) / fire.stepMs) % fire.frames.length);
+      const height = (f.width * fire.h) / fire.w;
+      const fade = t < 0.25 ? t / 0.25 : t > 0.65 ? (1 - t) / 0.35 : 1;
+      ctx.globalAlpha = fade * strength;
+      const y = ground - height * FIRE_GROUND;
+      if (f.flip) {
+        ctx.save();
+        ctx.translate(f.x, 0);
+        ctx.scale(-1, 1);
+        ctx.drawImage(fire.frames[index], -f.width / 2, y, f.width, height);
+        ctx.restore();
+      } else {
+        ctx.drawImage(fire.frames[index], f.x - f.width / 2, y, f.width, height);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+  // The layers for the back row of fire. The belt area is its own box that
+  // nothing can poke out of, so the row is drawn in two pieces that meet at
+  // the top of that box: one inside it (under the bombs, ending exactly at the
+  // top edge of the conveyor, so the flames come up from behind it), and one
+  // above it, over the puzzle panel, for the flames that reach higher.
+  function ensureBackFire(st, fx) {
+    const bay = st.game.querySelector('.bos-bombsquad-bay');
+    const belt = bay && bay.querySelector('.bos-bombsquad-treadmill');
+    if (!belt) return null;
+    let back = fx.back;
+    if (!back || !back.canvas.isConnected) {
+      const canvas = document.createElement('canvas');
+      canvas.className = 'bsf-fire-back';
+      canvas.style.cssText = 'position:absolute;left:0;top:0;z-index:1;pointer-events:none';
+      bay.insertBefore(canvas, bay.firstChild);
+      back = fx.back = { canvas, ctx: canvas.getContext('2d'), w: 0, h: 0, dpr: 0 };
+    }
+    const w = bay.clientWidth;
+    const bayZoom = bay.getBoundingClientRect().width / (bay.offsetWidth || 1) || 1;
+    const h = Math.max(0, Math.round((belt.getBoundingClientRect().top - bay.getBoundingClientRect().top) / bayZoom - bay.clientTop));
+    const dpr = window.devicePixelRatio || 1;
+    if (back.w !== w || back.h !== h || back.dpr !== dpr) {
+      Object.assign(back, { w, h, dpr });
+      back.canvas.style.width = w + 'px';
+      back.canvas.style.height = h + 'px';
+      back.canvas.width = Math.round(w * dpr);
+      back.canvas.height = Math.round(h * dpr);
+    }
+    back.canvas.style.display = '';
+    // The piece above the belt area: from the top of the window down to it.
+    const floor = fx.canvas.parentElement;
+    if (!back.upper || !back.upper.isConnected) {
+      back.upper = document.createElement('canvas');
+      back.upper.className = 'bsf-fire-back-upper';
+      back.upper.style.cssText = 'position:absolute;z-index:29;pointer-events:none';   // over the puzzle panel, under the front effects
+      floor.appendChild(back.upper);
+      back.upperCtx = back.upper.getContext('2d');
+    }
+    const bayBox = bay.getBoundingClientRect();
+    const floorBox = floor.getBoundingClientRect();
+    const zoom = floorBox.width / (floor.offsetWidth || 1) || 1;        // the window may be zoomed
+    const upperH = Math.max(0, Math.round((bayBox.top - floorBox.top) / zoom + bay.clientTop));
+    const upperLeft = Math.round((bayBox.left - floorBox.left) / zoom + bay.clientLeft);
+    const key = `${w}|${upperH}|${upperLeft}|${dpr}`;
+    if (back.upperKey !== key) {
+      back.upperKey = key;
+      back.upperH = upperH;
+      back.left = upperLeft;
+      Object.assign(back.upper.style, { left: upperLeft + 'px', top: '0px', width: w + 'px', height: upperH + 'px' });
+      back.upper.width = Math.round(w * dpr);
+      back.upper.height = Math.round(upperH * dpr);
+    }
+    back.upper.style.display = '';
+    return h > 0 ? back : null;
+  }
+  // ---- The staged explosion ------------------------------------------------------
+  const calmImpacts = !IMPACT_FLASH || (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches);
+  function coolBomb(car) {
+    if (!car || !car.img) return;
+    car.el.style.scale = '';
+    car.el.style.translate = '';
+    car.el.style.filter = '';
+  }
+  function resetHit(st) {
+    const fx = st.fx;
+    st.slow = 1;
+    st.fxZoom = 1;
+    st.cam = null;
+    st.impactFilter = '';
+    if (st.shake) st.shake.hold = false;
+    if (!fx) return;
+    if (fx.hit) coolBomb(fx.hit.car);
+    fx.hit = null;
+    if (fx.impact && fx.impact.canvas.style.display !== 'none') fx.impact.canvas.style.display = 'none';
+  }
+  function ensureImpact(st, fx, w, h) {
+    let im = fx.impact;
+    if (!im || !im.canvas.isConnected) {
+      const canvas = document.createElement('canvas');
+      canvas.className = 'bsf-impact';
+      canvas.style.cssText = 'position:absolute;left:0;top:0;z-index:33;pointer-events:none;display:none';
+      fx.canvas.parentElement.appendChild(canvas);
+      im = fx.impact = { canvas, ctx: canvas.getContext('2d'), w: 0, h: 0, dpr: 0 };
+    }
+    const dpr = window.devicePixelRatio || 1;
+    if (im.w !== w || im.h !== h || im.dpr !== dpr) {
+      Object.assign(im, { w, h, dpr });
+      im.canvas.style.width = w + 'px';
+      im.canvas.style.height = h + 'px';
+      im.canvas.width = Math.round(w * dpr);
+      im.canvas.height = Math.round(h * dpr);
+    }
+    im.canvas.style.display = '';
+    im.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    im.ctx.clearRect(0, 0, w, h);
+    return im.ctx;
+  }
+  // The colour treatments of the impact frames that plain CSS cannot do:
+  // "sketch" turns whatever is on screen into dark outlines on white, as if it
+  // had been roughed out in pencil; "tritone" reduces it to black, one hot
+  // orange and white; "split" pulls its red and blue apart sideways.
+  function impactFilter(name) {
+    if (!document.getElementById('bsf-sketch')) {
+      const grey = '<feColorMatrix type="matrix" values="0.3 0.6 0.1 0 0  0.3 0.6 0.1 0 0  0.3 0.6 0.1 0 0  0 0 0 1 0"/>';
+      const open = (id) => `<filter id="${id}" color-interpolation-filters="sRGB" x="0" y="0" width="1" height="1">`;
+      const holder = document.createElement('div');
+      holder.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden';
+      holder.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0">' +
+        open('bsf-sketch') + grey + '<feGaussianBlur stdDeviation="0.8"/>' +
+        '<feConvolveMatrix order="3" kernelMatrix="-1 -1 -1 -1 8 -1 -1 -1 -1" preserveAlpha="true"/>' +
+        '<feComponentTransfer><feFuncR type="linear" slope="-11" intercept="1"/><feFuncG type="linear" slope="-11" intercept="1"/>' +
+        '<feFuncB type="linear" slope="-11" intercept="1"/></feComponentTransfer></filter>' +
+        open('bsf-tritone') + grey +
+        '<feComponentTransfer><feFuncR type="discrete" tableValues="0 0 1 1"/><feFuncG type="discrete" tableValues="0 0 0.46 0.97"/>' +
+        '<feFuncB type="discrete" tableValues="0 0 0.05 0.9"/></feComponentTransfer></filter>' +
+        open('bsf-split') +
+        '<feColorMatrix in="SourceGraphic" type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="r"/>' +
+        '<feOffset in="r" dx="-16" dy="0" result="r2"/>' +
+        '<feColorMatrix in="SourceGraphic" type="matrix" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="g"/>' +
+        '<feColorMatrix in="SourceGraphic" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="b"/>' +
+        '<feOffset in="b" dx="16" dy="0" result="b2"/>' +
+        '<feBlend in="r2" in2="g" mode="screen" result="rg"/><feBlend in="rg" in2="b2" mode="screen"/></filter></svg>';
+      document.body.appendChild(holder);
+    }
+    return `url(#bsf-${name})`;
+  }
+  // The drawn part of an impact frame, after hand-drawn animation: lines
+  // closing in on the bomb from the edges of the picture, the blast put down
+  // in dry brush strokes that break up and run out, ink thrown off it, and
+  // tumbling blocks of debris. Each frame is a different drawing.
+  function impactArt(ctx, hit, w, h) {
+    let seed = 1 + ((hit.seed + hit.frame * 977) % 2147483000);
+    const rnd = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+    const { x, y } = hit;
+    const reach = Math.hypot(w, h);
+    const R = Math.min(w, h) * 0.15;
+    const art = {
+      R,
+      // Pushes the picture underneath towards white near the bomb and black
+      // away from it (which is what the two-tone frames then make of it).
+      surround(darkness, lightness) {
+        const dark = ctx.createRadialGradient(x, y, R * 1.2, x, y, reach * 0.62);
+        dark.addColorStop(0, 'rgba(0,0,0,0)');
+        dark.addColorStop(1, `rgba(0,0,0,${darkness})`);
+        ctx.fillStyle = dark;
+        ctx.fillRect(0, 0, w, h);
+        const light = ctx.createRadialGradient(x, y, 0, x, y, R * 2);
+        light.addColorStop(0, `rgba(255,255,255,${lightness})`);
+        light.addColorStop(0.45, `rgba(255,255,255,${lightness * 0.35})`);
+        light.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = light;
+        ctx.fillRect(0, 0, w, h);
+      },
+      // Lines from the edges of the picture in towards the bomb, in uneven
+      // clumps, stopping at different distances from it.
+      focusLines(color, count, clear) {
+        ctx.fillStyle = color;
+        let a = rnd() * 6.28;
+        for (let i = 0; i < count; i++) {
+          a += rnd() * rnd() * (25 / count);
+          const inner = clear * (0.9 + rnd() * rnd() * 2.6);
+          const half = 0.003 + rnd() * rnd() * 0.022;
+          ctx.beginPath();
+          ctx.moveTo(x + Math.cos(a) * inner * 1.35, y + Math.sin(a) * inner);
+          ctx.lineTo(x + Math.cos(a - half) * reach, y + Math.sin(a - half) * reach);
+          ctx.lineTo(x + Math.cos(a + half) * reach, y + Math.sin(a + half) * reach);
+          ctx.fill();
+        }
+      },
+      // One dry brush stroke: many bristles side by side, each starting and
+      // giving out at its own point, some skipping.
+      stroke(x0, y0, x1, y1, width, bend, color) {
+        const dx = x1 - x0;
+        const dy = y1 - y0;
+        const len = Math.hypot(dx, dy) || 1;
+        const nx = -dy / len;
+        const ny = dx / len;
+        const bristles = Math.max(4, Math.round(width / 2.2));
+        ctx.strokeStyle = color;
+        ctx.lineCap = 'butt';
+        for (let b = 0; b < bristles; b++) {
+          const off = (b / (bristles - 1) - 0.5) * width;
+          const t0 = rnd() * rnd() * 0.2;
+          const t1 = 0.5 + rnd() * 0.5;
+          const skipAt = rnd() < 0.4 ? t0 + rnd() * (t1 - t0) : 2;
+          const skipFor = 0.04 + rnd() * 0.12;
+          ctx.lineWidth = 0.8 + rnd() * 2.6;
+          ctx.beginPath();
+          let pen = false;
+          for (let k = 0; k <= 14; k++) {
+            const t = t0 + ((t1 - t0) * k) / 14;
+            if (t >= skipAt && t < skipAt + skipFor) {
+              pen = false;
+              continue;
+            }
+            const swell = Math.sqrt(Math.sin(Math.PI * Math.min(1, t * 1.15)));
+            const side = off * (0.35 + 0.65 * swell) + bend * Math.sin(Math.PI * t);
+            const px = x0 + dx * t + nx * side;
+            const py = y0 + dy * t + ny * side;
+            if (pen) ctx.lineTo(px, py);
+            else ctx.moveTo(px, py);
+            pen = true;
+          }
+          ctx.stroke();
+        }
+      },
+      // The blast: strokes thrown out from the bomb, most of them up and outwards.
+      burst(color, count, size) {
+        for (let i = 0; i < count; i++) {
+          const a = -Math.PI / 2 + (rnd() - 0.5) * (i % 3 ? 3.4 : 6.28);
+          const from = R * (0.1 + rnd() * 0.5);
+          const to = R * size * (1.2 + rnd() * rnd() * 3.6);
+          art.stroke(x + Math.cos(a) * from, y + Math.sin(a) * from, x + Math.cos(a) * to * 1.25, y + Math.sin(a) * to,
+            R * (0.18 + rnd() * 0.55), (rnd() - 0.5) * R * 0.9, color);
+        }
+      },
+      // A sweep of the brush part of the way round the bomb.
+      sweep(color, radius, width) {
+        const start = rnd() * 6.28;
+        const span = 1.2 + rnd() * 2.4;
+        const turn = (rnd() - 0.5) * 0.6;
+        const bristles = Math.max(5, Math.round(width / 2.2));
+        ctx.strokeStyle = color;
+        for (let b = 0; b < bristles; b++) {
+          const r = radius + (b / (bristles - 1) - 0.5) * width;
+          const from = start + rnd() * rnd() * 0.5;
+          const to = start + span * (0.55 + rnd() * 0.45);
+          ctx.lineWidth = 0.8 + rnd() * 2.8;
+          ctx.beginPath();
+          ctx.ellipse(x, y, r * 1.35, r * 0.72, turn, from, to);
+          ctx.stroke();
+        }
+      },
+      // Ink thrown off it: drops, the far ones small and drawn out.
+      splatter(color, count) {
+        ctx.fillStyle = color;
+        for (let i = 0; i < count; i++) {
+          const a = rnd() * 6.28;
+          const far = rnd() * rnd();
+          const dist = R * (0.8 + far * 7);
+          const size = (1 + rnd() * 7) * (1 - far * 0.7);
+          ctx.beginPath();
+          ctx.ellipse(x + Math.cos(a) * dist * 1.25, y + Math.sin(a) * dist * 0.85, size * (1 + far * 2.5 * rnd()), size * 0.8, a, 0, 6.28);
+          ctx.fill();
+        }
+      },
+      // The heart of it: an uneven blot, wider than tall.
+      core(color, scale) {
+        const lean = (rnd() - 0.5) * 0.8;
+        const pts = [];
+        for (let i = 0; i < 14; i++) {
+          const a = ((i + (rnd() - 0.5) * 0.7) / 14) * 6.28;
+          const r = R * scale * (0.55 + rnd() * rnd() * 0.9);
+          const px = Math.cos(a) * r * 1.5;
+          const py = Math.sin(a) * r * 0.75;
+          pts.push([x + px * Math.cos(lean) - py * Math.sin(lean), y + px * Math.sin(lean) + py * Math.cos(lean)]);
+        }
+        const mid = (p, q) => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        const first = mid(pts[pts.length - 1], pts[0]);
+        ctx.moveTo(first[0], first[1]);
+        for (let i = 0; i < pts.length; i++) {
+          const next = mid(pts[i], pts[(i + 1) % pts.length]);
+          ctx.quadraticCurveTo(pts[i][0], pts[i][1], next[0], next[1]);
+        }
+        ctx.fill();
+      },
+      // Tumbling blocks of debris, each a little box seen from a corner.
+      blocks(light, shade, count) {
+        for (let i = 0; i < count; i++) {
+          const a = -Math.PI / 2 + (rnd() - 0.5) * 5;
+          const dist = R * (1.2 + rnd() * rnd() * 5.5);
+          const size = 4 + rnd() * rnd() * 22;
+          const cx = x + Math.cos(a) * dist * 1.25;
+          const cy = y + Math.sin(a) * dist * 0.85;
+          const turn = rnd() * 6.28;
+          const corner = (k) => [cx + Math.cos(turn + k * 1.047) * size * (0.8 + 0.4 * rnd()), cy + Math.sin(turn + k * 1.047) * size * (0.8 + 0.4 * rnd())];
+          const pts = [0, 1, 2, 3, 4, 5].map(corner);
+          ctx.fillStyle = light;
+          ctx.beginPath();
+          pts.forEach((pt, k) => (k ? ctx.lineTo(pt[0], pt[1]) : ctx.moveTo(pt[0], pt[1])));
+          ctx.fill();
+          // Two of its three faces in the other tone.
+          ctx.fillStyle = shade;
+          ctx.beginPath();
+          ctx.moveTo(cx, cy);
+          [1, 2, 3].forEach((k) => ctx.lineTo(pts[k][0], pts[k][1]));
+          ctx.fill();
+        }
+      },
+    };
+    return art;
+  }
+  // The five impact frames, each held for IMPACT_FRAME_MS. (This layer is part
+  // of the window's contents, so each frame's colour treatment applies to what
+  // is drawn here as well as to the game underneath.)
+  function drawImpactFrame(st, ctx, hit, w, h, frame) {
+    const art = impactArt(ctx, hit, w, h);
+    const R = art.R;
+    if (calmImpacts) {
+      st.impactFilter = '';
+      ctx.globalAlpha = 0.4;
+      art.focusLines('#fff', 40, R * 1.8);
+      ctx.globalAlpha = 1;
+    } else if (frame === 0) {
+      // Roughed out in pencil: everything on screen as outlines on white.
+      st.impactFilter = impactFilter('sketch');
+      art.surround(0, 0.6);
+      art.focusLines('#fff', 46, R * 1.6);
+      art.burst('#fff', 9, 0.8);
+    } else if (frame === 1) {
+      // Black, and white where the light of it reaches.
+      st.impactFilter = 'grayscale(1) contrast(40)';
+      art.surround(0.85, 0.9);
+      art.focusLines('#fff', 64, R * 1.9);
+      art.burst('#fff', 16, 1);
+      art.splatter('#fff', 40);
+      art.core('#fff', 0.9);
+      art.core('#000', 0.42);
+    } else if (frame === 2) {
+      // The negative, drawn afresh.
+      st.impactFilter = 'grayscale(1) contrast(40) invert(1)';
+      art.surround(0.85, 0.9);
+      art.sweep('#fff', R * 2.1, R * 0.7);
+      art.burst('#fff', 20, 1.25);
+      art.focusLines('#fff', 40, R * 2.4);
+      art.blocks('#fff', '#000', 9);
+      art.core('#fff', 1.1);
+      art.core('#000', 0.5);
+    } else if (frame === 3) {
+      // Ink and one hot colour.
+      st.impactFilter = impactFilter('tritone');
+      art.surround(0.9, 0.5);
+      art.focusLines('#a0a0a0', 30, R * 2.6);
+      art.sweep('#a0a0a0', R * 2.8, R * 1.1);
+      art.sweep('#fff', R * 1.7, R * 0.5);
+      art.burst('#a0a0a0', 12, 1.6);
+      art.burst('#fff', 14, 1.1);
+      art.splatter('#a0a0a0', 46);
+      art.splatter('#fff', 24);
+      art.blocks('#fff', '#a0a0a0', 12);
+      art.core('#fff', 1);
+      art.core('#000', 0.36);
+    } else {
+      // The real picture again, blown out, its colours pulled apart.
+      st.impactFilter = `${impactFilter('split')} contrast(1.9) brightness(1.5)`;
+      art.surround(0.35, 1);
+      art.focusLines('rgba(255,255,255,0.8)', 26, R * 2.2);
+      art.blocks('#fff', '#222', 14);
+      art.core('#fff', 0.9);
+    }
+  }
+  // The shockwave: a ring along the ground, drawn in broken strokes that are
+  // thick in the middle and run out to nothing, with dust kicked up ahead.
+  // ---- What a blast leaves behind ----
+  // The game's animation is over in under a second. So that it has weight,
+  // each staged blast also leaves: its light on the scene, dying away; smoke
+  // standing where the fireball was, lit from within at first, cooling to
+  // grey, rising and thinning for seconds; pieces of the bomb thrown out,
+  // trailing smoke, that drop, bounce once and are carried off by the belt;
+  // sparks spat out in a few jets; and embers drifting up with the smoke.
+  let puffSprites = null;
+  function puffSprite(i, hot) {
+    if (!puffSprites) {
+      const make = (tint) => Array.from({ length: 5 }, () => {
+        const c = document.createElement('canvas');
+        c.width = c.height = 128;
+        const g = c.getContext('2d');
+        g.fillStyle = 'rgba(74,68,64,0.6)';
+        g.fillRect(0, 0, 128, 128);
+        g.save();
+        g.translate(-Math.random() * 256, -Math.random() * 128);
+        g.fillStyle = g.createPattern(smokeTexture(true), 'repeat');
+        g.fillRect(0, 0, 512, 384);
+        g.restore();
+        if (tint) {
+          g.globalCompositeOperation = 'source-atop';
+          g.fillStyle = tint;
+          g.fillRect(0, 0, 128, 128);
+        }
+        // Lumpy at the edge rather than a clean disc.
+        g.globalCompositeOperation = 'destination-in';
+        const lobes = 3 + Math.floor(Math.random() * 3);
+        const mask = document.createElement('canvas');
+        mask.width = mask.height = 128;
+        const m = mask.getContext('2d');
+        for (let k = 0; k <= lobes; k++) {
+          const a = Math.random() * 6.283;
+          const d = k ? 14 + Math.random() * 16 : 0;
+          const r = k ? 26 + Math.random() * 16 : 44;
+          const fade = m.createRadialGradient(64 + Math.cos(a) * d, 64 + Math.sin(a) * d, 0, 64 + Math.cos(a) * d, 64 + Math.sin(a) * d, r);
+          fade.addColorStop(0, 'rgba(0,0,0,1)');
+          fade.addColorStop(0.5, 'rgba(0,0,0,0.75)');
+          fade.addColorStop(1, 'rgba(0,0,0,0)');
+          m.fillStyle = fade;
+          m.fillRect(0, 0, 128, 128);
+        }
+        g.drawImage(mask, 0, 0);
+        return c;
+      });
+      puffSprites = { cold: make(null), hot: make('rgba(255,120,30,0.8)'), pale: make('rgba(196,190,186,0.72)') };
+    }
+    return (hot === 'pale' ? puffSprites.pale : hot ? puffSprites.hot : puffSprites.cold)[i % 5];
+  }
+  function startAftermath(fx, hit, w, h) {
+    const rand = (lo, hi) => lo + Math.random() * (hi - lo);
+    const k = Math.sqrt((w * h) / (640 * 440));            // everything sized by the play area
+    const tall = Math.min(hit.height, h) * 0.78;           // the fireball it stands in for
+    const wide = tall * 0.8;
+    const ground = hit.base;
+    const depth = AFTER_SHORT + (1 - AFTER_SHORT) * (hit.power === undefined ? 1 : hit.power);
+    const rate = 1 + (SMALL_BLAST_FAST - 1) * (1 - (hit.power === undefined ? 1 : hit.power));
+    const after = { depth, rate, age: 0, x: hit.x, y: hit.y, ground, k, tall, puffs: [], bits: [], trails: [], sparks: [], embers: [], scorch: [] };
+    // The burn on the wall behind: a core, and tongues of soot licking up and out from it.
+    for (let i = 0; i < 9; i++) {
+      const a = -Math.PI / 2 + (Math.random() - 0.5) * (i ? 2.6 : 0);
+      const d = i ? rand(0.12, 0.42) * tall : 0;
+      after.scorch.push({
+        x: Math.cos(a) * d * 1.2, y: Math.sin(a) * d - tall * 0.1, size: (i ? rand(0.3, 0.55) : 0.8) * tall,
+        rot: Math.random() * 6.283, sprite: Math.floor(Math.random() * 5), squash: rand(0.75, 1.3),
+      });
+    }
+    const puffs = Math.round(AFTER_SMOKE_PUFFS * depth);
+    for (let i = 0; i < puffs; i++) {
+      const cap = i >= puffs * 0.4;            // the rest make the stem
+      const a = Math.random() * 6.283;
+      const r = Math.sqrt(Math.random());
+      const ox = cap ? Math.cos(a) * r * wide * 0.36 : (Math.random() - 0.5) * wide * 0.2;
+      // The stem keeps being fed from the bottom for a while after the blast.
+      const born = cap ? rand(220, 760) : rand(60, 1700);
+      const oy = cap ? -tall * 0.68 + Math.sin(a) * r * tall * 0.2 : -Math.random() * tall * 0.6 * Math.max(0.15, 1 - born / 1500);
+      after.puffs.push({
+        x: hit.x + ox, y: ground + oy - (hit.bh || 0) * 0.55,     // from behind the bombs, clear of the belt
+        vx: ox * 0.00035 + (Math.random() - 0.5) * 0.012 * k, vy: -rand(0.01, 0.03) * k, climb: rand(0.05, 0.1) * k * (cap ? 1.15 : 1),
+        rot: Math.random() * 6.283, spin: (Math.random() - 0.5) * 0.0007,
+        size: rand(0.26, 0.44) * wide * (cap ? 1.15 : 0.85), born, lean: (Math.random() - 0.5) * 0.02 * k,
+        life: rand(AFTER_SMOKE_MS[0], AFTER_SMOKE_MS[1]) * (0.6 + 0.4 * depth) * (AFTER_SMOKE_LOW + (1 - AFTER_SMOKE_LOW) * Math.min(1, -oy / (tall * 0.75))), sprite: Math.floor(Math.random() * 5), sway: Math.random() * 6.283,
+      });
+    }
+    const pieces = Math.round(rand(AFTER_SHRAPNEL[0], AFTER_SHRAPNEL[1]) * depth);
+    for (let i = 0; i < pieces; i++) {
+      const a = -Math.PI / 2 + (Math.random() - 0.5) * 2.9;
+      const v = rand(0.28, 0.95) * k;
+      const kind = Math.random() < 0.5 ? 'stick' : Math.random() < 0.7 ? 'shard' : 'wire';
+      after.bits.push({
+        kind, x: hit.x + (Math.random() - 0.5) * hit.bw * 0.5, y: hit.y + (Math.random() - 0.5) * hit.bh * 0.3,
+        vx: Math.cos(a) * v * 1.15, vy: Math.sin(a) * v, rot: Math.random() * 6.283, spin: (Math.random() - 0.5) * 0.03,
+        size: rand(0.7, 1.35) * k, age: 0, bounced: false, rest: 0, puff: 0, bend: (Math.random() - 0.5) * 1.6,
+        shape: Array.from({ length: 4 }, (_, j) => [Math.cos(j * 1.57 + rand(-0.5, 0.5)) * rand(4, 9), Math.sin(j * 1.57 + rand(-0.5, 0.5)) * rand(3, 7)]),
+      });
+    }
+    const jets = Math.round(rand(AFTER_SPARK_JETS[0], AFTER_SPARK_JETS[1]) * depth);
+    for (let j = 0; j < jets; j++) {
+      const aim = -Math.PI / 2 + (Math.random() - 0.5) * 3.3;
+      const count = 7 + Math.floor(Math.random() * 8);
+      for (let i = 0; i < count; i++) {
+        const a = aim + (Math.random() - 0.5) * 0.24;
+        const v = rand(0.45, 1.7) * k;
+        after.sparks.push({ x: hit.x, y: hit.y, vx: Math.cos(a) * v * 1.15, vy: Math.sin(a) * v, age: 0, life: rand(320, 950), size: rand(0.9, 2.1) });
+      }
+    }
+    for (let i = 0; i < AFTER_EMBERS * depth; i++) {
+      after.embers.push({
+        x: hit.x + (Math.random() - 0.5) * wide * 0.7, y: ground - Math.random() * tall * 0.75,
+        vy: -rand(0.012, 0.05) * k, wobble: Math.random() * 6.283, born: rand(200, 1500), life: rand(1400, 3600), size: rand(0.9, 2.2),
+      });
+    }
+    fx.after = fx.after || [];
+    fx.after.push(after);
+    if (fx.after.length > 4) fx.after.shift();
+  }
+  function drawPuff(ctx, puff, dx, dy) {
+    ctx.save();
+    ctx.translate(puff.x + dx, puff.y + dy);
+    ctx.rotate(puff.rot);
+    ctx.globalAlpha = puff.alpha;
+    ctx.drawImage(puffSprite(puff.sprite, false), -puff.now / 2, -puff.now / 2, puff.now, puff.now);
+    if (puff.heat > 0) {
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = puff.alpha * puff.heat * puff.heat * 0.9;
+      ctx.drawImage(puffSprite(puff.sprite, true), -puff.now / 2, -puff.now / 2, puff.now, puff.now);
+    }
+    ctx.restore();
+  }
+  // The blasts' smoke on the layers behind the belt and the bombs, so that it
+  // stands behind the explosion itself too (see runAftermath, which moves it).
+  function drawAfterSmoke(fx, bctx, left, ground) {
+    if (!fx.after) return;
+    for (const after of fx.after) {
+      for (const puff of after.puffs) if (puff.alpha > 0) drawPuff(bctx, puff, -left, ground - after.ground);
+    }
+  }
+  // The burn each blast leaves, drawn on the layers behind the belt and the
+  // bombs (never on them): dark soot that fades over seconds, its edges still
+  // smouldering at first. `left` and `ground` place the blast on that layer.
+  function drawScorch(fx, bctx, left, ground) {
+    if (!fx.after) return;
+    for (const after of fx.after) {
+      const t = after.age / (AFTER_SCORCH_MS * after.depth);
+      if (t >= 1) continue;
+      const out = 1 - t;
+      const alpha = Math.min(1, after.age / 140) * out * out * (3 - 2 * out) * AFTER_SCORCH_ALPHA * (0.6 + 0.4 * after.depth);
+      const smoulder = Math.max(0, 1 - after.age / 1800);
+      for (const mark of after.scorch) {
+        bctx.save();
+        bctx.translate(after.x - left + mark.x, ground + mark.y);
+        bctx.rotate(mark.rot);
+        bctx.scale(mark.squash, 1);
+        if (smoulder > 0) {
+          const rim = mark.size * 1.12;
+          bctx.globalCompositeOperation = 'lighter';
+          bctx.globalAlpha = 0.5 * smoulder * smoulder * (0.8 + 0.2 * Math.sin(after.age * 0.02 + mark.rot * 5));
+          bctx.drawImage(puffSprite(mark.sprite, true), -rim / 2, -rim / 2, rim, rim);
+          bctx.globalCompositeOperation = 'source-over';
+        }
+        bctx.globalAlpha = alpha;
+        bctx.filter = 'brightness(0.25)';
+        bctx.drawImage(puffSprite(mark.sprite, false), -mark.size / 2, -mark.size / 2, mark.size, mark.size);
+        bctx.restore();
+      }
+    }
+    bctx.globalAlpha = 1;
+  }
+  // Called twice a frame: first for what belongs between the two rows of fire
+  // (light, smoke), then for what flies in front of everything (pieces,
+  // sparks, embers). `fdt` is the slowed clock's step; `belt` how far the belt
+  // moved this frame.
+  function runAftermath(fx, ctx, step, belt, front) {
+    if (!fx.after || !fx.after.length) return;
+    for (let n = fx.after.length - 1; n >= 0; n--) {
+      const after = fx.after[n];
+      const { k, ground } = after;
+      const fdt = step * after.rate;                 // a small blast is over sooner
+      if (!front) {
+        after.age += fdt;
+        // Its light on the scene: sudden, then a long dying away.
+        const lit = Math.max(0, 1 - after.age / AFTER_GLOW_MS);
+        if (lit > 0) {
+          const reach = after.tall * (0.9 + 0.5 * (1 - lit));
+          const glow = ctx.createRadialGradient(after.x, ground - after.tall * 0.25, 0, after.x, ground - after.tall * 0.25, reach);
+          glow.addColorStop(0, `rgba(255,170,70,${(0.55 * lit * lit).toFixed(3)})`);
+          glow.addColorStop(0.5, `rgba(255,90,20,${(0.22 * lit * lit).toFixed(3)})`);
+          glow.addColorStop(1, 'rgba(255,60,0,0)');
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.fillStyle = glow;
+          ctx.fillRect(after.x - reach, ground - after.tall * 0.25 - reach, reach * 2, reach * 2);
+          ctx.globalCompositeOperation = 'source-over';
+        }
+        // The smoke. Each puff swells and rolls as it rises, slowing; the fire
+        // still inside it shows through for the first moments.
+        let alive = false;
+        for (const puff of after.puffs) {
+          const a = after.age - puff.born;
+          if (a >= puff.life) continue;
+          alive = true;
+          if (a < 0) continue;
+          // It is hot, so it climbs: gathering speed, the whole column leaning
+          // and curling a little as it goes, widening, until it thins out
+          // (or leaves by the top, into the smoke already hanging there).
+          puff.vx += (puff.lean - puff.vx) * (1 - Math.exp(-fdt / 1600));
+          puff.vy += (-puff.climb - puff.vy) * (1 - Math.exp(-fdt / 650));
+          puff.x += (puff.vx + Math.sin(a * 0.0013 + puff.sway) * 0.012 * k * Math.min(1, a / 1500)) * fdt;
+          puff.y += puff.vy * fdt;
+          puff.rot += puff.spin * fdt;
+          const t = a / puff.life;
+          const out = t < 0.4 ? 1 : 1 - (t - 0.4) / 0.6;
+          puff.alpha = Math.min(1, a / 320) * out * out * (3 - 2 * out) * AFTER_SMOKE_ALPHA;
+          puff.now = puff.size * (1 + 1.1 * (1 - Math.exp(-a / 1100)));
+          puff.heat = Math.max(0, 1 - a / 650);
+          if (!fx.smokeBehind) drawPuff(ctx, puff, 0, 0);
+        }
+        for (const puff of after.puffs) if (after.age - puff.born >= puff.life || after.age < puff.born) puff.alpha = 0;
+        // Smoke off the flying pieces.
+        for (let i = after.trails.length - 1; i >= 0; i--) {
+          const tr = after.trails[i];
+          tr.age += fdt;
+          if (tr.age >= tr.life) {
+            after.trails.splice(i, 1);
+            continue;
+          }
+          alive = true;
+          tr.y -= 0.012 * k * fdt;
+          const t = tr.age / tr.life;
+          const size = tr.size * (1 + 1.6 * t);
+          ctx.globalAlpha = (1 - t) * 0.42;
+          ctx.drawImage(puffSprite(tr.sprite, false), tr.x - size / 2, tr.y - size / 2, size, size);
+        }
+        ctx.globalAlpha = 1;
+        if (!alive && !after.bits.length && !after.sparks.length && after.age > Math.max(AFTER_GLOW_MS, AFTER_SCORCH_MS)) fx.after.splice(n, 1);
+        continue;
+      }
+      // Pieces of the bomb.
+      for (let i = after.bits.length - 1; i >= 0; i--) {
+        const bit = after.bits[i];
+        bit.age += fdt;
+        if (bit.rest) {
+          bit.rest += fdt;
+          bit.x += belt;                              // lying on the belt, carried off with it
+          if (bit.rest > 900) {
+            after.bits.splice(i, 1);
+            continue;
+          }
+        } else {
+          bit.vy += 0.0017 * k * fdt;
+          bit.x += bit.vx * fdt;
+          bit.y += bit.vy * fdt;
+          bit.rot += bit.spin * fdt;
+          if (bit.y > ground && bit.vy > 0) {
+            bit.y = ground;
+            if (!bit.bounced && bit.vy > 0.25 * k) {
+              bit.bounced = true;
+              bit.vy *= -0.36;
+              bit.vx *= 0.55;
+              bit.spin *= 0.5;
+            } else bit.rest = 1;
+          }
+          // It trails smoke while it is still hot.
+          bit.puff += fdt;
+          if (bit.age < 620 && bit.puff > 34) {
+            bit.puff = 0;
+            after.trails.push({ x: bit.x, y: bit.y, age: 0, life: 380 + Math.random() * 320, size: (9 + Math.random() * 9) * k, sprite: Math.floor(Math.random() * 5) });
+          }
+          if (bit.age > 4000 || bit.x < -60 || bit.x > fx.w + 60) {
+            after.bits.splice(i, 1);
+            continue;
+          }
+        }
+        const hot = Math.max(0, 1 - bit.age / 520);
+        const fade = bit.rest ? Math.max(0, 1 - Math.max(0, bit.rest - 450) / 450) : 1;
+        if (hot > 0 && !bit.rest) {
+          // (the streak of light it leaves while it glows)
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.strokeStyle = `rgba(255,${Math.round(150 + 80 * hot)},70,${(0.75 * hot).toFixed(3)})`;
+          ctx.lineWidth = 2.2 * bit.size;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(bit.x, bit.y);
+          ctx.lineTo(bit.x - bit.vx * 38 * hot, bit.y - bit.vy * 38 * hot);
+          ctx.stroke();
+          ctx.globalCompositeOperation = 'source-over';
+        }
+        ctx.save();
+        ctx.translate(bit.x, bit.y);
+        ctx.rotate(bit.rot);
+        ctx.scale(bit.size, bit.size);
+        ctx.globalAlpha = fade;
+        const shape = () => {
+          ctx.beginPath();
+          if (bit.kind === 'stick') ctx.rect(-11, -3.5, 22, 7);
+          else if (bit.kind === 'shard') {
+            ctx.moveTo(bit.shape[0][0], bit.shape[0][1]);
+            for (let j = 1; j < 4; j++) ctx.lineTo(bit.shape[j][0], bit.shape[j][1]);
+            ctx.closePath();
+          } else {
+            ctx.moveTo(-10, 0);
+            ctx.quadraticCurveTo(0, 12 * bit.bend, 10, 0);
+          }
+        };
+        shape();
+        if (bit.kind === 'wire') {
+          ctx.strokeStyle = '#2b2624';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        } else {
+          ctx.fillStyle = bit.kind === 'stick' ? '#a8392b' : '#2a2422';
+          ctx.fill();
+          if (bit.kind === 'stick') {
+            ctx.fillStyle = 'rgba(255,190,160,0.35)';
+            ctx.fillRect(-11, -3.5, 22, 2);
+            ctx.fillStyle = '#241d1b';                   // its torn, burnt end
+            ctx.beginPath();
+            ctx.moveTo(11, -3.5);
+            ctx.lineTo(7, -1);
+            ctx.lineTo(9, 1);
+            ctx.lineTo(6, 3.5);
+            ctx.lineTo(11, 3.5);
+            ctx.fill();
+          }
+          if (hot > 0) {
+            shape();
+            ctx.globalCompositeOperation = 'lighter';
+            ctx.fillStyle = `rgba(255,140,50,${(0.8 * hot).toFixed(3)})`;
+            ctx.fill();
+          }
+        }
+        ctx.restore();
+      }
+      // Sparks, in their jets: fast, dragging, dropping, white going to orange.
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.lineCap = 'round';
+      for (let i = after.sparks.length - 1; i >= 0; i--) {
+        const sp = after.sparks[i];
+        sp.age += fdt;
+        if (sp.age >= sp.life) {
+          after.sparks.splice(i, 1);
+          continue;
+        }
+        const drag = Math.exp(-fdt / 520);
+        sp.vx *= drag;
+        sp.vy = sp.vy * drag + 0.0011 * k * fdt;
+        sp.x += sp.vx * fdt;
+        sp.y += sp.vy * fdt;
+        const left = 1 - sp.age / sp.life;
+        ctx.strokeStyle = `rgba(255,${Math.round(150 + 105 * left)},${Math.round(40 + 190 * left * left)},${Math.min(1, left * 1.8).toFixed(3)})`;
+        ctx.lineWidth = sp.size * k;
+        ctx.beginPath();
+        ctx.moveTo(sp.x, sp.y);
+        ctx.lineTo(sp.x - sp.vx * 30, sp.y - sp.vy * 30);
+        ctx.stroke();
+      }
+      // Embers: slow, flickering, carried up with the smoke.
+      for (const em of after.embers) {
+        const a = after.age - em.born;
+        if (a < 0 || a >= em.life) continue;
+        em.y += em.vy * fdt;
+        em.x += Math.sin(a * 0.003 + em.wobble) * 0.02 * k * fdt;
+        const t = a / em.life;
+        const flick = 0.6 + 0.4 * Math.sin(a * 0.02 + em.wobble * 3);
+        ctx.fillStyle = `rgba(255,${Math.round(190 - 90 * t)},${Math.round(90 - 70 * t)},${(Math.min(1, a / 200) * (1 - t) * flick).toFixed(3)})`;
+        const size = em.size * k;
+        ctx.fillRect(em.x - size / 2, em.y - size / 2, size, size);
+      }
+      ctx.globalCompositeOperation = 'source-over';
+    }
+  }
+  function drawShockwave(ctx, hit, p, reach) {
+    let seed = 1 + ((hit.seed + 4242) % 2147483000);
+    const rnd = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+    const out = 1 - Math.pow(1 - p, 3);
+    const fade = Math.pow(1 - p, 1.4);
+    const squash = 0.3;
+    for (const ring of [1, 0.58]) {
+      const radius = (30 + out * reach * 0.8) * ring;
+      for (let i = 0; i < 9; i++) {
+        const start = rnd() * Math.PI * 2;
+        const span = 0.2 + rnd() * 0.8;
+        const thick = (3 + 22 * (1 - p)) * (0.3 + rnd()) * ring;
+        ctx.fillStyle = `rgba(255,${235 + Math.round(rnd() * 20)},${200 + Math.round(rnd() * 55)},${(fade * (0.5 + 0.5 * rnd())).toFixed(3)})`;
+        ctx.beginPath();
+        for (let k = 0; k <= 12; k++) {
+          const a = start + (span * k) / 12;
+          ctx.lineTo(hit.x + Math.cos(a) * radius, hit.base + Math.sin(a) * radius * squash);
+        }
+        for (let k = 12; k >= 0; k--) {
+          const a = start + (span * k) / 12;
+          const r = radius - thick * Math.sin((Math.PI * k) / 12);
+          ctx.lineTo(hit.x + Math.cos(a) * r, hit.base + Math.sin(a) * r * squash);
+        }
+        ctx.fill();
+      }
+    }
+    // Dust: short dashes flung along the ground just ahead of the ring.
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 34; i++) {
+      const a = rnd() * Math.PI * 2;
+      const from = (30 + out * reach * 0.8) * (1.02 + rnd() * 0.25);
+      const len = (10 + rnd() * 46) * (1 - p * 0.5);
+      ctx.strokeStyle = `rgba(255,240,215,${(fade * rnd() * 0.8).toFixed(3)})`;
+      ctx.lineWidth = 1 + rnd() * 2.5;
+      ctx.beginPath();
+      ctx.moveTo(hit.x + Math.cos(a) * from, hit.base + Math.sin(a) * from * squash);
+      ctx.lineTo(hit.x + Math.cos(a) * (from + len), hit.base + Math.sin(a) * (from + len) * squash - rnd() * 6 * out);
+      ctx.stroke();
+    }
+  }
+  // Which segments of the bombs' seven-segment digits are lit for 0 to 9.
+  const LCD_SEGMENTS = ['abcdef', 'bc', 'abdeg', 'abcdg', 'bcfg', 'acdfg', 'acdefg', 'abc', 'abcdefg', 'abcdfg'];
+  // How slow things are, `t` ms into the wind-up.
+  function windupSlow(t, ms) {
+    return WINDUP_SLOW + (1 - WINDUP_SLOW) * Math.pow(1 - Math.min(1, t / ms), WINDUP_CURVE);
+  }
+  // The bomb that will blow: one of the copies riding the belt, chosen so that
+  // it has ridden to somewhere near the middle by the end of the wind-up.
+  // Returns where the blast point is, or null when there is no belt of copies.
+  function pickBomb(st, fx, hit) {
+    const par = st.parade;
+    if (!par || !par.showing || !par.cars.length || !par.spacing || !par.target) return false;
+    const probe = par.cars[0];
+    const floor = fx.canvas.parentElement.getBoundingClientRect();
+    const zoom = floor.width / (fx.canvas.parentElement.offsetWidth || 1) || 1;
+    const bay = par.bay.getBoundingClientRect();
+    const art = (probe.img || probe.el).getBoundingClientRect();
+    if (!art.height) return false;
+    // Where it will be when it blows: anywhere along the belt, with equal
+    // chance, from one edge of the picture to the other (still in view). One
+    // that blows soon after coming into view gets less time to build than one
+    // that rides right across.
+    const half = Math.max(0, par.bay.clientWidth / 2 - (art.width / zoom) * 0.6);
+    const landing = (Math.random() * 2 - 1) * half;
+    const across = half ? (landing * Math.sign(par.target) + half) / (2 * half) : 0.5;
+    hit.ms = WINDUP_MS * (WINDUP_SHORT + (1 - WINDUP_SHORT) * across);
+    hit.land = landing;
+    // How far the belt will carry it while time slows.
+    let ride = 0;
+    for (let t = 0; t < hit.ms + WINDUP_HOLD_MS; t += 10) ride += par.target * windupSlow(t, hit.ms) * 10;
+    const k = Math.round((landing - probe.x - ride) / par.spacing);
+    hit.carX = probe.x + k * par.spacing;
+    hit.bayX = ((bay.left + bay.right) / 2 - floor.left) / zoom;
+    hit.y = ((art.top + art.bottom) / 2 - floor.top) / zoom;
+    hit.base = (art.bottom - floor.top) / zoom;
+    hit.bw = art.width / zoom;
+    hit.bh = art.height / zoom;
+    return true;
+  }
+  function runHit(st, fx, w, h, dt, on) {
+    if (!on) {
+      resetHit(st);
+      return;
+    }
+    const wait = () => BIG_BOOM_EVERY_MS[0] + Math.random() * (BIG_BOOM_EVERY_MS[1] - BIG_BOOM_EVERY_MS[0]);
+    let hit = fx.hit;
+    if (!hit) hit = fx.hit = { phase: 'idle', t: 0, wait: 1200 };
+    const hold = st.game.dataset.bsfHold || '';      // for looking at one moment: windup, f1 to f5, release
+    hit.t += dt;
+    if (hit.phase === 'idle') {
+      st.slow = 1;
+      st.fxZoom = 1;
+      if (hit.t < hit.wait) return;
+      const height = h * (BIG_BOOM_HEIGHT[0] + Math.random() * (BIG_BOOM_HEIGHT[1] - BIG_BOOM_HEIGHT[0]));
+      Object.assign(hit, { phase: 'windup', t: 0, height, frame: -1, sparks: [], sparkCarry: 0, echoOf: null, echo: null, world: 0, worldTotal: 1, focus: 0, blink: 0, scramble: 0, scrambleTurn: -1, scrambled: null, digits: [], car: null, bw: 0, bh: 0, seed: 1 + Math.floor(Math.random() * 2147483000) });
+      hit.ms = WINDUP_MS;
+      hit.riding = pickBomb(st, fx, hit);
+      // The longer it had to build, the bigger it goes, the closer the camera
+      // gets, and the more it leaves behind.
+      hit.power = Math.max(0, Math.min(1, (hit.ms / WINDUP_MS - WINDUP_SHORT) / (1 - WINDUP_SHORT)));
+      hit.height = h * (BIG_BOOM_HEIGHT[0] + (BIG_BOOM_HEIGHT[1] - BIG_BOOM_HEIGHT[0]) * hit.power * (0.85 + 0.15 * Math.random()));
+      hit.zoom = 1 + (WINDUP_ZOOM - 1) * (WINDUP_SHORT_ZOOM + (1 - WINDUP_SHORT_ZOOM) * hit.power);
+      hit.worldTotal = 0;
+      for (let t = 0; t < hit.ms + WINDUP_HOLD_MS; t += 10) hit.worldTotal += windupSlow(t, hit.ms) * 10;
+      if (!hit.riding) {
+        // No belt of bombs to pick from: somewhere along the belt line.
+        hit.x = (0.2 + Math.random() * 0.6) * w;
+        hit.y = h * 0.8;
+        hit.base = h;
+      }
+    } else if (hit.riding && hit.phase !== 'release' && st.parade) {
+      const par = st.parade;
+      hit.carX += par.step || 0;                     // riding the belt with the others
+      // It must be in view when it blows. Should it be heading for anywhere
+      // else (the belt changed speed, a frame came late), the choice moves to
+      // the bomb in the row that will be nearest the chosen spot instead.
+      if (par.spacing) {
+        let ride = 0;
+        if (hit.phase === 'windup') {
+          for (let t = hit.t; t < hit.ms + WINDUP_HOLD_MS; t += 10) ride += (par.target || 0) * windupSlow(t, hit.ms) * 10;
+        }
+        const room = Math.max(0, par.bay.clientWidth / 2 - (hit.bw || par.spacing) * 0.6);
+        const landing = hit.carX + ride;
+        const want = Math.max(-room, Math.min(room, hit.land || 0));
+        // (Only early on, while it is still out of sight or nearly; after that
+        // the choice stands unless it would blow out of view.)
+        const early = hit.phase === 'windup' && hit.t < hit.ms * 0.25;
+        if (Math.abs(landing) > room || (early && Math.abs(landing - want) > par.spacing * 0.6)) hit.carX -= Math.round((landing - want) / par.spacing) * par.spacing;
+      }
+    }
+    if (hit.riding && hit.phase !== 'release') hit.x = hit.bayX + hit.carX;
+    // The camera closes in on the bomb and stays with it (see updateCam, which
+    // does the moving, softly).
+    const originX = Math.max(0, Math.min(w, hit.x));
+    const windupTotal = hit.ms + WINDUP_HOLD_MS;
+    if (hit.phase === 'windup') {
+      // It closes in on the slowed clock: quickly while things still move
+      // quickly, then ever more slowly, in step with everything else.
+      hit.world += dt * windupSlow(hit.t, hit.ms);
+      // It starts the moment the picture begins to darken.
+      hit.focus = Math.min(1, hit.world / hit.worldTotal);
+    }
+    st.cam = hit.phase === 'release' ? null : { bx: hit.x, by: hit.y, w, h };
+    const ctx = ensureImpact(st, fx, w, h);
+    const reach = Math.hypot(w, h);
+    if (hit.phase === 'windup') {
+      const total = hit.ms + WINDUP_HOLD_MS;
+      if (hold === 'windup') hit.t = Math.min(hit.t, total - 150);
+      const p = Math.min(1, hit.t / total);
+      const e = 1 - Math.pow(1 - Math.min(1, hit.t / hit.ms), WINDUP_CURVE);
+      st.slow = windupSlow(hit.t, hit.ms);
+      st.fxZoom = 1 + (hit.zoom - 1) * hit.focus;
+      // The edges darken around the bomb ...
+      const dark = ctx.createRadialGradient(originX, hit.y, reach * 0.08, originX, hit.y, reach * 0.75);
+      dark.addColorStop(0, 'rgba(0,0,0,0)');
+      dark.addColorStop(1, `rgba(0,0,0,${(WINDUP_DARKEN * e).toFixed(3)})`);
+      ctx.fillStyle = dark;
+      ctx.fillRect(0, 0, w, h);
+      // ... and the bomb itself gives it away: it blinks hot, faster and
+      // faster, swelling a little with each blink; light breaks out of it
+      // along a few seams; flecks are drawn in towards it; and in the last
+      // instant it clenches, white, before it goes.
+      const car = hit.riding && st.parade
+        ? st.parade.cars.find((c) => Math.abs(c.x - hit.carX) < st.parade.spacing / 2) || null : null;
+      if (car !== hit.car) {
+        coolBomb(hit.car);
+        hit.car = car;
+      }
+      // Its countdown has come loose from the others': every digit a new
+      // random one each frame, which the slow motion lets you see happen.
+      hit.scramble += dt * st.slow;
+      const turn = Math.floor(hit.scramble / SLOW_LOOK_MS);
+      if (turn !== hit.scrambleTurn) {
+        hit.scrambleTurn = turn;
+        hit.digits = Array.from({ length: 12 }, () => Math.floor(Math.random() * 10));
+      }
+      if (car && car.timer && (car.timer !== hit.scrambled || turn !== hit.scrambledTurn)) {
+        hit.scrambled = car.timer;                   // (the belt gives every bomb a fresh copy of the timer now and then)
+        hit.scrambledTurn = turn;
+        const digits = car.timer.querySelectorAll('.lcd-digit');
+        for (let i = 0; i < digits.length; i++) {
+          const lit = LCD_SEGMENTS[hit.digits[i % hit.digits.length]];
+          for (const seg of digits[i].children) {
+            const name = /seg-([a-g])/.exec(seg.className);
+            if (name) seg.classList.toggle('is-on', lit.includes(name[1]));
+          }
+        }
+      }
+      // One steady build from nothing to about-to-go, `charge`, which
+      // everything on the bomb follows; and at the very end a held breath,
+      // `hush`, a breath drawn in: the swelling and shaking crest and roll
+      // over, without a step, into a tightening; its light pulls back in, it
+      // goes white and, for a beat, still. Bomb and countdown move as one.
+      const charge = Math.pow(ease(p), 1.5);
+      const breath = Math.max(0, Math.min(1, (hit.t - (total - WINDUP_HUSH_MS)) / (WINDUP_HUSH_MS - WINDUP_STILL_MS)));
+      const hush = breath * breath * breath * (breath * (breath * 6 - 15) + 10);     // no step in it, nor in its speed or acceleration
+      // It breathes: slowly at first, quicker and deeper as it nears the end,
+      // in sharply and out slowly, never quite the same twice.
+      hit.blink += (dt * (1.1 + 4.2 * charge)) / 1000;
+      const lung = hit.blink + 0.13 * Math.sin(hit.blink * 2.7 + 1);
+      const throb = Math.pow(0.5 + 0.5 * Math.sin(lung * 6.283 + 0.9 * Math.sin(lung * 6.283)), 1.4);
+      const clock = hit.world + hit.t * 0.12;          // the slowed clock, never quite stopping
+      const speed = hit.riding && st.parade && dt > 0 ? (st.parade.step || 0) / dt : 0;   // the bomb's, px per ms on screen
+      // (Everything drawn on the bomb shakes and swells with it: see `onBomb`.)
+      const ride = { x: 0, y: 0, scale: 1 };
+      if (car && car.img) {
+        const swell = 1 + charge * charge * (0.15 + 0.09 * throb) + 0.02 * charge * throb;
+        ride.scale = 1 + (swell - 1) * (1 - 1.3 * hush);
+        const shiver = 5 * charge * charge * charge * (1 - hush);
+        ride.x = (Math.sin(hit.t * 0.145) * 0.6 + Math.sin(hit.t * 0.211 + 1) * 0.4) * shiver;
+        ride.y = (Math.sin(hit.t * 0.173 + 2) * 0.6 + Math.sin(hit.t * 0.237 + 3) * 0.4) * shiver;
+        car.el.style.scale = ride.scale.toFixed(3);
+        car.el.style.translate = shiver < 0.05 ? '' : `${ride.x.toFixed(2)}px ${ride.y.toFixed(2)}px`;
+        // The heat in it, on the bomb's own picture, with a glow hugging its outline.
+        car.el.style.filter = `brightness(${(1 + 2.6 * charge * charge * (0.88 + 0.12 * throb) + 5 * hush).toFixed(2)}) ` +
+          `saturate(${(1 + 0.8 * charge).toFixed(2)}) ` +
+          `drop-shadow(0 0 ${(4 + 18 * charge).toFixed(1)}px rgba(255,${Math.round(120 + 110 * charge)},60,${(0.9 * charge).toFixed(2)}))`;
+      }
+      if (hit.bw) {
+        const { bw, bh } = hit;
+        const grow = charge * (1 - 0.75 * hush);
+        const salt = hit.seed % 1000;
+        const frac = (v) => v - Math.floor(v);
+        const onBomb = () => {
+          ctx.save();
+          ctx.translate(hit.x + ride.x, hit.y + ride.y);
+          ctx.scale(ride.scale, ride.scale);
+          ctx.translate(-hit.x, -hit.y);
+        };
+        ctx.globalCompositeOperation = 'lighter';
+        onBomb();
+        // Where it has just been: fading echoes behind it, long while it still
+        // moves fast, closing up as time slows.
+        if (car && car.img && Math.abs(speed) > 0.02) {
+          if (hit.echoOf !== car.img) {
+            hit.echoOf = car.img;
+            const m = new DOMMatrixReadOnly(getComputedStyle(car.img).transform);
+            hit.echo = { a: m.a, b: m.b, c: m.c, d: m.d, w: car.img.offsetWidth, h: car.img.offsetHeight };
+          }
+          const echo = hit.echo;
+          const strength = Math.min(1, Math.abs(speed) * 3) * (0.3 + 0.7 * charge);
+          for (let k = 4; k >= 1; k--) {
+            ctx.save();
+            ctx.globalAlpha = 0.24 * (1 - k / 5) * strength;
+            ctx.translate(hit.x - speed * k * 70, hit.y);
+            ctx.transform(echo.a, echo.b, echo.c, echo.d, 0, 0);
+            ctx.drawImage(car.img, -echo.w / 2, -echo.h / 2, echo.w, echo.h);
+            ctx.restore();
+          }
+          ctx.globalAlpha = 1;
+        }
+        // Its light on the belt under it.
+        ctx.save();
+        ctx.translate(hit.x, hit.base);
+        ctx.scale(1, 0.26);
+        const pool = bw * (0.6 + 1.3 * grow);
+        const ground = ctx.createRadialGradient(0, 0, 0, 0, 0, pool);
+        ground.addColorStop(0, `rgba(255,160,60,${(0.5 * charge).toFixed(3)})`);
+        ground.addColorStop(1, 'rgba(255,90,20,0)');
+        ctx.fillStyle = ground;
+        ctx.fillRect(-pool, -pool, pool * 2, pool * 2);
+        ctx.restore();
+        // Light breaking out of it, in three layers one over another: broad
+        // and dim at the back, narrower and brighter over that, and thin
+        // white-hot needles on top. Each layer turns its own way and every
+        // ray breathes at its own pace.
+        const rays = (count, length, half, rgb, alpha, spin, layer) => {
+          for (let i = 0; i < count; i++) {
+            const own = frac(Math.sin(i * 12.9898 + salt + layer * 7.7) * 43758.5453);
+            const angle = ((i + own * 0.8) / count) * 6.283 + spin * clock + 0.2 * Math.sin(clock * 0.003 * (1 + (i % 3)) + i * 2.4 + salt);
+            const live = 0.5 + 0.5 * Math.sin(clock * 0.006 * (1 + (i % 4) * 0.37) + i * 1.7 + salt + layer);
+            const len = length * (0.45 + 0.55 * live) * (0.6 + 0.8 * own);
+            const wide = half * (0.55 + 0.45 * live);
+            const ox = (own - 0.5) * bw * 0.5;            // from all along its length
+            // Each fades to nothing before its tip, so none ends in an edge.
+            const fade = ctx.createRadialGradient(hit.x + ox, hit.y, bh * 0.1, hit.x + ox, hit.y, len * 0.88);
+            fade.addColorStop(0, `rgba(${rgb},${(alpha * (0.6 + 0.4 * live)).toFixed(3)})`);
+            fade.addColorStop(0.5, `rgba(${rgb},${(alpha * 0.3 * (0.6 + 0.4 * live)).toFixed(3)})`);
+            fade.addColorStop(1, `rgba(${rgb},0)`);
+            ctx.fillStyle = fade;
+            ctx.beginPath();
+            ctx.moveTo(hit.x + ox, hit.y);
+            ctx.lineTo(hit.x + ox + Math.cos(angle - wide) * len * 1.25, hit.y + Math.sin(angle - wide) * len * 0.9);
+            ctx.lineTo(hit.x + ox + Math.cos(angle + wide) * len * 1.25, hit.y + Math.sin(angle + wide) * len * 0.9);
+            ctx.fill();
+          }
+        };
+        rays(9, bh * (1.2 + 4.2 * grow), 0.17, '255,120,30', 0.24 * charge, 0.00012, 1);
+        rays(7, bh * (0.9 + 2.5 * grow), 0.075, '255,200,90', 0.44 * charge, -0.0002, 2);
+        rays(11, bh * (0.6 + 1.4 * grow), 0.024, '255,250,230', 0.85 * charge, 0.00035, 3);
+        // The heat at its heart: small and tight, not a haze.
+        const heart = bh * (0.45 + 0.75 * charge) * (1 - 0.3 * hush);
+        for (const [share, rgb, alpha] of [[1, '255,130,40', 0.34], [0.6, '255,215,110', 0.46], [0.3, '255,255,245', 0.62 * (0.8 + 0.2 * throb) + 0.4 * hush]]) {
+          const glow = ctx.createRadialGradient(hit.x, hit.y, 0, hit.x, hit.y, heart * share);
+          glow.addColorStop(0, `rgba(${rgb},${Math.min(1, alpha * charge).toFixed(3)})`);
+          glow.addColorStop(1, `rgba(${rgb},0)`);
+          ctx.fillStyle = glow;
+          ctx.fillRect(hit.x - heart, hit.y - heart, heart * 2, heart * 2);
+        }
+        // A thin streak of light across it, fading out to both sides.
+        const along = bw * (0.5 + 1.0 * grow);
+        const streak = ctx.createLinearGradient(hit.x - along, 0, hit.x + along, 0);
+        streak.addColorStop(0, 'rgba(255,240,210,0)');
+        streak.addColorStop(0.5, `rgba(255,250,235,${(0.75 * charge).toFixed(3)})`);
+        streak.addColorStop(1, 'rgba(255,240,210,0)');
+        ctx.fillStyle = streak;
+        ctx.fillRect(hit.x - along, hit.y - (0.6 + 0.8 * charge), along * 2, 1.2 + 1.6 * charge);
+        // Flecks drawn in towards it, one after another; all at once in the hush.
+        let seed = hit.seed;
+        const rnd = () => {
+          seed = (seed * 16807) % 2147483647;
+          return (seed - 1) / 2147483646;
+        };
+        ctx.lineCap = 'round';
+        for (let i = 0; i < 30; i++) {
+          const angle = rnd() * Math.PI * 2;
+          const phase = frac(clock / 420 + hit.t / 2600 + i * 0.618 + hush * 0.5);
+          const from = bw * 0.45 + (130 + rnd() * 170) * (1 - phase) * (1 - 0.6 * hush);
+          const len = 6 + 20 * phase;
+          ctx.strokeStyle = `rgba(255,${190 + Math.round(60 * rnd())},120,${(phase * charge * 0.9).toFixed(3)})`;
+          ctx.lineWidth = 1 + rnd() * 1.6;
+          ctx.beginPath();
+          ctx.moveTo(hit.x + Math.cos(angle) * from * 1.25, hit.y + Math.sin(angle) * from * 0.8);
+          ctx.lineTo(hit.x + Math.cos(angle) * (from - len) * 1.25, hit.y + Math.sin(angle) * (from - len) * 0.8);
+          ctx.stroke();
+        }
+        ctx.restore();
+        // Sparks thrown off it (from where it is this instant). They live on the slowed clock, so as time
+        // slows they hang in the air and drift.
+        const tick = dt * st.slow;
+        hit.sparkCarry += (dt / 1000) * 34 * charge * charge * (1 - hush);
+        const drift = st.slow > 0.01 ? Math.max(-0.5, Math.min(0.5, (speed / st.slow) * 0.12)) : 0;      // carried along a little by the bomb's own movement
+        while (hit.sparkCarry >= 1) {
+          hit.sparkCarry -= 1;
+          if (hit.sparks.length >= 90) continue;
+          const angle = -Math.PI / 2 + (Math.random() - 0.5) * 4.2;
+          const go = 0.2 + Math.random() * Math.random() * 0.9;
+          hit.sparks.push({
+            x: hit.x + ride.x + (Math.random() - 0.5) * bw * 0.7, y: hit.y + ride.y + (Math.random() - 0.5) * bh * 0.4,
+            vx: Math.cos(angle) * go + drift, vy: Math.sin(angle) * go,
+            age: 0, life: 320 + Math.random() * 520, size: 0.8 + Math.random() * 1.6, warm: 150 + Math.round(Math.random() * 100),
+          });
+        }
+        for (let i = hit.sparks.length - 1; i >= 0; i--) {
+          const sp = hit.sparks[i];
+          sp.age += tick;
+          if (sp.age >= sp.life) {
+            hit.sparks.splice(i, 1);
+            continue;
+          }
+          sp.vy += 0.0011 * tick;
+          sp.x += sp.vx * tick;
+          sp.y += sp.vy * tick;
+          const left = 1 - sp.age / sp.life;
+          ctx.strokeStyle = `rgba(255,${sp.warm + 50 > 255 ? 255 : sp.warm + 50},${sp.warm - 40},${Math.min(1, left * 1.6).toFixed(3)})`;
+          ctx.lineWidth = sp.size;
+          ctx.beginPath();
+          ctx.moveTo(sp.x, sp.y);
+          ctx.lineTo(sp.x - sp.vx * 11, sp.y - sp.vy * 11);
+          ctx.stroke();
+        }
+        onBomb();
+        // It is alive with it. Tiny arcs of lightning: some jump off its
+        // surface in irregular fits, more often and further as it nears the
+        // end; a few are caught circling it, closing in and quickening as it
+        // draws its breath.
+        const hash = (n) => frac(Math.sin(n * 12.9898 + salt) * 43758.5453);
+        const bolt = (x0, y0, x1, y1, key, alpha, width) => {
+          if (alpha <= 0.01) return;
+          const dx = x1 - x0;
+          const dy = y1 - y0;
+          const len = Math.hypot(dx, dy) || 1;
+          ctx.beginPath();
+          ctx.moveTo(x0, y0);
+          for (let j = 1; j <= 4; j++) {
+            const off = j === 4 ? 0 : (hash(key + j * 3.1) - 0.5) * len * 0.55;
+            ctx.lineTo(x0 + (dx * j) / 4 - (dy / len) * off, y0 + (dy * j) / 4 + (dx / len) * off);
+          }
+          ctx.lineJoin = 'miter';
+          ctx.strokeStyle = `rgba(170,215,255,${(alpha * 0.5).toFixed(3)})`;
+          ctx.lineWidth = width * 2.6;
+          ctx.stroke();
+          ctx.strokeStyle = `rgba(255,255,255,${alpha.toFixed(3)})`;
+          ctx.lineWidth = width;
+          ctx.stroke();
+        };
+        const fit = Math.floor(hit.t / 55);              // each lasts a moment, then is somewhere else
+        for (let i = 0; i < 6; i++) {
+          if (hash(fit * 7.3 + i * 19.1) > 0.08 + 0.62 * charge * charge) continue;
+          const at = hash(fit * 3.7 + i * 5.9) * 6.283;
+          const sx = hit.x + Math.cos(at) * bw * 0.44;
+          const sy = hit.y + Math.sin(at) * bh * 0.36;
+          const lean = at + (hash(fit * 1.9 + i) - 0.5) * 1.6;
+          const far = (5 + 20 * charge) * (0.5 + hash(fit * 2.3 + i * 11));
+          bolt(sx, sy, sx + Math.cos(lean) * far, sy + Math.sin(lean) * far, fit * 13 + i * 101, 0.9 * charge, 0.9);
+        }
+        const caught = charge * charge * charge;
+        hit.orbit = (hit.orbit || 0) + dt * (0.0035 + 0.006 * charge + 0.02 * hush);
+        for (let i = 0; i < 7; i++) {
+          const own = hash(i * 31.7);
+          const at = hit.orbit * (0.75 + 0.5 * own) + own * 6.283;
+          const rx = bw * (0.66 + 0.14 * own) * (1 - 0.3 * hush);
+          const ry = bh * (0.5 + 0.35 * own) * (1 - 0.3 * hush);
+          const tilt = (own - 0.5) * 0.9;
+          const px = Math.cos(at) * rx;
+          const py = Math.sin(at) * ry;
+          const tx = -Math.sin(at) * rx;
+          const ty = Math.cos(at) * ry;
+          const tl = Math.hypot(tx, ty) || 1;
+          const half = 3 + 5 * own + 3 * hush;
+          const turn = (x, y) => [hit.x + x * Math.cos(tilt) - y * Math.sin(tilt), hit.y + x * Math.sin(tilt) + y * Math.cos(tilt)];
+          const [x0, y0] = turn(px - (tx / tl) * half, py - (ty / tl) * half);
+          const [x1, y1] = turn(px + (tx / tl) * half, py + (ty / tl) * half);
+          const flicker = 0.45 + 0.55 * hash(fit * 5.1 + i * 77);
+          const depth = Math.sin(at) < 0 ? 0.45 : 1;       // dimmer on its way round the back
+          bolt(x0, y0, x1, y1, fit * 17 + i * 211, caught * flicker * depth, 0.8);
+        }
+        ctx.restore();
+        ctx.globalCompositeOperation = 'source-over';
+      }
+      if (hit.t >= total) Object.assign(hit, { phase: 'impact', t: 0, frame: -1 });
+      return;
+    }
+    if (hit.phase === 'impact') {
+      const held = { f1: 0, f2: 1, f3: 2, f4: 3, f5: 4 }[hold];
+      if (held !== undefined) hit.t = Math.min(hit.t, held * IMPACT_FRAME_MS + 1);
+      const frame = Math.floor(hit.t / IMPACT_FRAME_MS);
+      if (frame < 5) {
+        st.slow = 0;
+        st.fxZoom = hit.zoom + 0.05;
+        if (frame !== hit.frame) {
+          hit.frame = frame;
+          if (!calmImpacts) {
+            // One hard jump of the window per frame, each in a new direction.
+            const angle = Math.random() * Math.PI * 2;
+            st.shake = Object.assign(st.shake || {}, { hold: true, hx: Math.cos(angle), hy: Math.sin(angle) });
+          }
+        }
+        drawImpactFrame(st, ctx, hit, w, h, frame);
+        return;
+      }
+      // The blast itself: the bomb is gone, the explosion starts where it was,
+      // and the shake lets go.
+      st.impactFilter = '';
+      if (hit.riding && st.parade) {
+        const gone = st.parade.cars.find((car) => Math.abs(car.x - hit.carX) < st.parade.spacing / 2);
+        if (gone) gone.el.style.opacity = '0';
+        coolBomb(hit.car);
+      }
+      fx.list.push({
+        x: hit.x,
+        y: hit.base + hit.height * BIG_BOOM_BELOW - hit.height / 2,   // its centre: it stands where the bomb did
+        age: 0,
+        life: BOOM_PLAY_MS[0] + Math.random() * (BOOM_PLAY_MS[1] - BOOM_PLAY_MS[0]),
+        width: (hit.height * boom.w) / boom.h,
+        rate: 1 + (SMALL_BLAST_FAST - 1) * (1 - (hit.power === undefined ? 1 : hit.power)),
+        behind: Math.random() < BIG_BOOM_BEHIND,           // standing on the belt's top edge, behind it and the bombs
+      });
+      startAftermath(fx, hit, w, h);
+      // Its smoke ends up under the top: more hangs there for a while, most of it above the blast.
+      st.smokeSurge = Math.min(AFTER_TOP_SMOKE * 1.5, (st.smokeSurge || 0) + AFTER_TOP_SMOKE * (AFTER_SHORT + (1 - AFTER_SHORT) * (hit.power === undefined ? 1 : hit.power)));
+      st.smokeAt = hit.x / w;
+      // (A shake still under way is restarted, keeping the window's true place.)
+      st.shake = Object.assign(st.shake || {}, { hold: false, age: 0, a: Math.random() * 6.28, b: Math.random() * 6.28 });
+      Object.assign(hit, { phase: 'release', t: 0 });
+    }
+    // Release: time snaps back (a little fast at first), a white flash dies
+    // away and a shockwave ring runs outwards.
+    if (hold === 'release') hit.t = Math.min(hit.t, RELEASE_MS * 0.25);
+    const p = Math.min(1, hit.t / RELEASE_MS);
+    st.slow = 1 + (RELEASE_FAST - 1) * (1 - p);
+    st.fxZoom = 1;
+    const flash = Math.max(0, 1 - p / 0.35) * (calmImpacts ? 0.25 : 0.85);
+    if (flash > 0) {
+      ctx.fillStyle = `rgba(255,255,255,${flash.toFixed(3)})`;
+      ctx.fillRect(0, 0, w, h);
+    }
+    drawShockwave(ctx, hit, p, reach);
+    if (hit.t >= RELEASE_MS) {
+      Object.assign(hit, { phase: 'idle', t: 0, wait: wait() });
+      st.slow = 1;
+      st.fxZoom = 1;
+      st.cam = null;
+      fx.impact.canvas.style.display = 'none';
     }
   }
   function updateFx(st, dt) {
@@ -1564,19 +3118,28 @@
     const heatTarget = st.farming && st.speed >= STATIONARY_FROM ? 1 : 0;
     st.heat = Math.max(0, Math.min(1, st.heat + ((heatTarget ? 1 : -1) * Math.min(dt, 34)) / EASE_MS));
     st.heatFor = heatTarget ? st.heatFor + Math.min(dt, 100) : 0;
-    updateSmoke(st, dt);
+    updateSmoke(st, dt * st.slow);
     if (!booms) {
+      resetHit(st);
       // Leaving the MAX modes clears the explosions at once rather than letting
       // the last few play out.
       if (st.fx) {
         st.fx.list.length = 0;
+        st.fx.after = null;
       }
     }
     if (!booms && st.tint <= 0 && st.heat <= 0) {
       if (st.fx && st.fx.canvas.style.display !== 'none') {
         st.fx.list.length = 0;
-        st.fx.fires.length = 0;
-        st.fx.fireCarry = 0;
+        st.fx.after = null;
+        for (const row of [st.fx.frontFire, st.fx.backFire]) {
+          row.fires.length = 0;
+          row.carry = 0;
+        }
+        if (st.fx.back) {
+          st.fx.back.canvas.style.display = 'none';
+          if (st.fx.back.upper) st.fx.back.upper.style.display = 'none';
+        }
         st.fx.sparks.length = 0;
         st.fx.sparkCarry = 0;
         st.fx.canvas.style.display = 'none';
@@ -1605,26 +3168,10 @@
     canvas.style.display = '';
     if (boom.state === 'idle') loadBoom();
 
-    // Only the game's own explosion animation is used; until it has loaded,
-    // there are none.
-    if (booms && boom.state === 'ready') {
-      fx.nextBoom = (fx.nextBoom === undefined ? 300 : fx.nextBoom) - dt;
-      if (fx.nextBoom <= 0) {
-        fx.nextBoom = BIG_BOOM_EVERY_MS[0] + Math.random() * (BIG_BOOM_EVERY_MS[1] - BIG_BOOM_EVERY_MS[0]);
-        const height = h * (BIG_BOOM_HEIGHT[0] + Math.random() * (BIG_BOOM_HEIGHT[1] - BIG_BOOM_HEIGHT[0]));
-        list.push({
-          x: (0.12 + Math.random() * 0.76) * w,
-          y: h + height * BIG_BOOM_BELOW - height / 2,       // its centre: the bottom edge is just out of view
-          age: 0,
-          life: BOOM_PLAY_MS[0] + Math.random() * (BOOM_PLAY_MS[1] - BOOM_PLAY_MS[0]),
-          width: (height * boom.w) / boom.h,
-        });
-        // (A shake still under way is restarted, keeping the window's true place.)
-        st.shake = Object.assign(st.shake || {}, { age: 0, a: Math.random() * 6.28, b: Math.random() * 6.28 });
-      }
-    } else {
-      fx.nextBoom = undefined;
-    }
+    // The staged explosion (wind-up, impact frames, release). Everything drawn
+    // after this runs on the window's slowed clock.
+    runHit(st, fx, w, h, dt, booms && boom.state === 'ready');
+    const fdt = dt * st.slow;
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
@@ -1635,63 +3182,36 @@
       ctx.fillStyle = `rgba(${TINT_COLOR}, ${(TINT_ALPHA * st.tint).toFixed(3)})`;
       ctx.fillRect(0, top, w, h - top);
     }
-    // Fire along the bottom: each one plays a short stretch of the burning
-    // animation, fading in and out, so together they never visibly loop.
-    const fire = boom.fire;
-    const fires = fx.fires;
-    if (fire && heatTarget) {
-      const meanLife = (FIRE_LIFE_MS[0] + FIRE_LIFE_MS[1]) / 2;
+    let back = null;
+    let frontFire = null;
+    // Fire, in two rows: one along the bottom edge in front of everything, and
+    // one behind the belt and the bombs, standing on the belt's top edge. The
+    // explosions come between the two.
+    if (boom.fire) {
       // Sized by the play area like the explosions, and as many as keep the
-      // bottom edge equally covered at any size.
+      // row equally covered at any size.
       const fireScale = Math.sqrt((w * h) / FIRE_REF_AREA) * (tintTarget >= 1 ? FIRE_BIGGER_AT_PLUS_MINUS : 1);
       const wanted = Math.max(4, (FIRE_ACTIVE * w) / (520 * fireScale));
-      fx.fireCarry += (wanted / meanLife) * dt;
-      // Starting up: put a full row there straight away (it still fades in).
-      if (!fires.length) fx.fireCarry = Math.max(fx.fireCarry, wanted * 0.7);
-      while (fx.fireCarry >= 1) {
-        fx.fireCarry -= 1;
-        if (fires.length >= wanted * 2) continue;
-        const life = FIRE_LIFE_MS[0] + Math.random() * (FIRE_LIFE_MS[1] - FIRE_LIFE_MS[0]);
-        fires.push({
-          x: (Math.random() * 1.2 - 0.1) * w,
-          age: 0,
-          life,
-          from: Math.random() * Math.max(0, fire.total - life),
-          width: fireScale * (FIRE_WIDTH_PX[0] + Math.random() * (FIRE_WIDTH_PX[1] - FIRE_WIDTH_PX[0])),
-          flip: Math.random() < 0.5,
-        });
-      }
-    }
-    if (fire && fires.length) {
       const strength = ease(st.heat);
-      for (let i = fires.length - 1; i >= 0; i--) {
-        const f = fires[i];
-        f.age += dt;
-        const t = f.age / f.life;
-        if (t >= 1) {
-          fires.splice(i, 1);
-          continue;
-        }
-        const index = Math.min(fire.frames.length - 1, Math.floor((f.from + f.age) / fire.stepMs) % fire.frames.length);
-        const height = (f.width * fire.h) / fire.w;
-        const fade = t < 0.25 ? t / 0.25 : t > 0.65 ? (1 - t) / 0.35 : 1;
-        ctx.globalAlpha = fade * strength;
-        const y = h - height * FIRE_GROUND;
-        if (f.flip) {
-          ctx.save();
-          ctx.translate(f.x, 0);
-          ctx.scale(-1, 1);
-          ctx.drawImage(fire.frames[index], -f.width / 2, y, f.width, height);
-          ctx.restore();
-        } else {
-          ctx.drawImage(fire.frames[index], f.x - f.width / 2, y, f.width, height);
-        }
+      frontFire = () => runFireRow(fx.frontFire, ctx, w, h, fireScale, wanted, fdt, !!heatTarget, strength);
+      back = ensureBackFire(st, fx);
+      if (back) {
+        back.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        back.ctx.clearRect(0, 0, back.w, back.h);
+        drawScorch(fx, back.ctx, back.left, back.h);
+        runFireRow(fx.backFire, back.ctx, back.w, back.h, fireScale, wanted, fdt, !!heatTarget, strength);
+        // The same flames again, continued above the belt area.
+        back.upperCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        back.upperCtx.clearRect(0, 0, back.w, back.upperH);
+        drawScorch(fx, back.upperCtx, back.left, back.upperH + back.h);
+        runFireRow(fx.backFire, back.upperCtx, back.w, back.upperH + back.h, fireScale, wanted, fdt, false, strength, true);
+        drawAfterSmoke(fx, back.ctx, back.left, back.h);
+        drawAfterSmoke(fx, back.upperCtx, back.left, back.upperH + back.h);
       }
-      ctx.globalAlpha = 1;
     }
     for (let i = list.length - 1; i >= 0; i--) {
       const e = list[i];
-      e.age += dt;
+      e.age += fdt * (e.rate || 1);
       const t = e.age / e.life;
       if (t >= 1) {
         list.splice(i, 1);
@@ -1703,17 +3223,36 @@
       const at = e.age % boom.total;
       while (index < boom.ends.length - 1 && boom.ends[index] <= at) index++;
       const height = (e.width * boom.h) / boom.w;
+      const alpha = t < 0.7 ? 1 : (1 - t) / 0.3;
+      if (e.behind && back) {
+        // On the back row's two layers (which meet at the top of the belt
+        // area), over its flames, rising from just below the belt's top edge.
+        const x = e.x - back.left - e.width / 2;
+        for (const [bctx, ground] of [[back.ctx, back.h], [back.upperCtx, back.upperH + back.h]]) {
+          bctx.globalAlpha = alpha;
+          bctx.drawImage(boom.frames[index], x, ground + height * BIG_BOOM_BELOW - height, e.width, height);
+          bctx.globalAlpha = 1;
+        }
+        continue;
+      }
       ctx.globalCompositeOperation = 'source-over';
-      ctx.globalAlpha = t < 0.7 ? 1 : (1 - t) / 0.3;
+      ctx.globalAlpha = alpha;
       ctx.drawImage(boom.frames[index], e.x - e.width / 2, e.y - height / 2, e.width, height);
       ctx.globalAlpha = 1;
     }
+    // What the staged blasts have left behind: light and smoke here, between
+    // the two rows of fire; the flying pieces over everything.
+    fx.smokeBehind = !!back;            // (its smoke went on the back layers, under the explosions)
+    const beltStep = st.parade ? st.parade.step || 0 : 0;
+    runAftermath(fx, ctx, fdt, beltStep, false);
+    if (frontFire) frontFire();
+    runAftermath(fx, ctx, fdt, beltStep, true);
     // Sparks: born along the bottom edge, they rise, drift and flicker, slow down
     // and burn out. New ones only appear while a MAX mode is on; the ones
     // already flying fade with the fire.
     const sparks = fx.sparks;
     if (heatTarget && st.heatFor >= SPARKS_AFTER_MS) {
-      fx.sparkCarry += (SPARKS_PER_SEC * (w / 640) * dt) / 1000;
+      fx.sparkCarry += (SPARKS_PER_SEC * (w / 640) * fdt) / 1000;
       while (fx.sparkCarry >= 1) {
         fx.sparkCarry -= 1;
         if (sparks.length >= SPARKS_MAX) continue;
@@ -1731,10 +3270,10 @@
     }
     if (sparks.length) {
       ctx.globalCompositeOperation = 'lighter';
-      const seconds = dt / 1000;
+      const seconds = fdt / 1000;
       for (let i = sparks.length - 1; i >= 0; i--) {
         const p = sparks[i];
-        p.age += dt;
+        p.age += fdt;
         const t = p.age / p.life;
         if (t >= 1 || p.y < -4) {
           sparks.splice(i, 1);
@@ -1766,7 +3305,21 @@
     for (const st of states.values()) {
       if (!st.ui || !st.ui.btn.isConnected) continue;
       const wasVisible = st.mix > 0;
+      // Slow motion: this window's gradient falls behind the shared one, and its
+      // numbers and puzzles only change every so often (never while frozen).
+      st.hueLag = (st.hueLag + ((HUE_SPEED * dt) / 1000) * (1 - st.slow)) % 360;
+      st.lookTick = st.slow >= 1 || (st.slow > 0 && now - st.lookAt >= SLOW_LOOK_MS / st.slow);
+      if (st.lookTick) {
+        st.lookAt = now;
+        showBalance(st);
+      }
       st.hover = Math.max(0, Math.min(1, st.hover + ((st.hovered && st.farming ? 1 : -1) * dt) / EASE_MS));
+      const balHoverWas = st.balHover;
+      st.balHover = Math.max(0, Math.min(1, st.balHover + ((st.balHovered && shiftHeld ? 1 : -1) * dt) / EASE_MS));
+      if (st.balHover !== balHoverWas) {
+        st.needsPaint = true;
+        busy = true;
+      }
       const speedHoverWas = st.speedHover;
       st.speedHover = Math.max(0, Math.min(1, st.speedHover + ((st.speedHovered && st.farming ? 1 : -1) * dt) / EASE_MS));
       if (st.speedHover !== speedHoverWas) st.needsPaint = true;
@@ -1788,14 +3341,100 @@
         // frame only counts for a normal frame's worth, so the fade is never skipped.
         const fadeDt = Math.min(dt, 34);
         st.invert = Math.max(0, Math.min(1, st.invert + ((invertTarget ? 1 : -1) * fadeDt) / INVERT_EASE_MS));
-        st.game.style.filter = st.invert > 0 ? `invert(${ease(st.invert).toFixed(3)})` : '';
         busy = true;
       }
-      if (updateParade(st, now, dt)) busy = true;
+      if (updateParade(st, now, dt * st.slow)) busy = true;
       if (updateFx(st, dt)) busy = true;
+      if (updateCam(st, dt)) busy = true;
+      applyLook(st);
       if (st.farming || st.mix > 0) busy = true;
     }
     rafId = busy ? nativeRaf.call(window, frame) : 0;
+  }
+  // The window contents' colour treatment and zoom, each from two sources: the
+  // MAX- inversion and the impact frames; the wind-up's push-in and the shake.
+  // The camera's own movement. Where it should be comes from the staged
+  // explosion (st.cam, st.fxZoom); where it is follows that through three soft
+  // stages one after another, so that neither its speed nor its acceleration
+  // ever changes abruptly, whatever the target does. Returns whether it is
+  // still moving.
+  function updateCam(st, dt) {
+    const cam = st.cam;
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    const zoomTo = cam ? st.fxZoom : 1;
+    let now = st.camNow;
+    if (!now) {
+      if (!cam || zoomTo <= 1.0005) return false;
+      now = st.camNow = { z: 1, tx: 0, ty: 0, w: cam.w, h: cam.h, stages: [[1, 0, 0], [1, 0, 0], [1, 0, 0]], t: 0, hand: Math.random() * 100, v: 0, lastBx: null };
+    }
+    if (cam) Object.assign(now, { w: cam.w, h: cam.h });
+    // Somebody is holding this camera. They keep the bomb in frame, but not
+    // dead centre and not perfectly in step with it: they drift a little, run
+    // slightly ahead of its movement or fall behind it, and their push-in is
+    // not quite steady.
+    now.t += dt;
+    if (cam) {
+      const moved = now.lastBx === null || dt <= 0 ? 0 : (cam.bx - now.lastBx) / dt;
+      now.lastBx = cam.bx;
+      if (Math.abs(moved) < 3) now.v += (moved - now.v) * 0.2;          // (not when the choice of bomb jumps)
+    }
+    const wander = (f1, f2, at) => Math.sin(now.t * f1 + now.hand + at) * 0.6 + Math.sin(now.t * f2 + (now.hand + at) * 1.7) * 0.4;
+    const held = Math.max(0, Math.min(1, (zoomTo - 1) / (WINDUP_ZOOM - 1)));
+    const offX = held * (CAM_WANDER_PX * wander(0.0013, 0.0031, 0) + now.v * CAM_LAG_MS * wander(0.0009, 0.0021, 2));
+    const offY = held * CAM_WANDER_PX * 0.6 * wander(0.0011, 0.0027, 4);
+    const zoomHeld = zoomTo + held * 0.012 * wander(0.0007, 0.0019, 6);
+    // The bomb kept low in the picture, as far as the push-in leaves room to
+    // move without showing past the picture's edges.
+    // They also know where the picture ends: coming up to the limit of how far
+    // they can pan, they ease off well ahead of it and let the bomb ride on
+    // towards the edge of the frame, rather than running into a stop.
+    const within = (v, lo) => {
+      const knee = Math.min(110, -lo * 0.45);
+      if (knee <= 0) return clamp(v, lo, 0);
+      if (v < lo + knee) return lo + knee * Math.exp(-(lo + knee - v) / knee);
+      if (v > -knee) return -knee * Math.exp(-(v + knee) / knee);
+      return v;
+    };
+    let to = [
+      zoomHeld,
+      cam ? within(now.w * 0.5 - zoomHeld * cam.bx + offX, now.w - zoomHeld * now.w) : 0,
+      cam ? within(now.h * 0.78 - zoomHeld * cam.by + offY, now.h - zoomHeld * now.h) : 0,
+    ];
+    const k = 1 - Math.exp(-dt / (CAM_SMOOTH_MS / now.stages.length));
+    for (const stage of now.stages) {
+      for (let i = 0; i < 3; i++) stage[i] += (to[i] - stage[i]) * k;
+      to = stage;
+    }
+    now.z = Math.max(1, to[0]);
+    now.tx = clamp(to[1], now.w - now.z * now.w, 0);
+    now.ty = clamp(to[2], now.h - now.z * now.h, 0);
+    if (zoomTo <= 1.0005 && now.z < 1.002) {
+      st.camNow = null;
+      return false;
+    }
+    return true;
+  }
+  function applyLook(st) {
+    const invert = st.invert > 0 ? `invert(${ease(st.invert).toFixed(3)})` : '';
+    const filter = st.impactFilter && invert ? `${st.impactFilter} ${invert}` : st.impactFilter || invert;
+    const now = st.camNow;
+    const zoom = (now ? now.z : 1) * st.shakeZoom;
+    const scale = Math.abs(zoom - 1) < 0.0005 ? '' : zoom.toFixed(4);
+    let tx = st.shakeX || 0;
+    let ty = st.shakeY || 0;
+    if (now) {
+      // (Scaled from the top left corner; the shake's own zoom is about the middle.)
+      tx += st.shakeZoom * now.tx + ((1 - st.shakeZoom) * now.w) / 2;
+      ty += st.shakeZoom * now.ty + ((1 - st.shakeZoom) * now.h) / 2;
+    }
+    const translate = Math.abs(tx) < 0.05 && Math.abs(ty) < 0.05 ? '' : `${tx.toFixed(2)}px ${ty.toFixed(2)}px`;
+    const look = filter + '|' + scale + '|' + translate + '|' + (now ? 1 : 0);
+    if (look === st.lookWas) return;
+    st.lookWas = look;
+    st.game.style.filter = filter;
+    st.game.style.scale = scale;
+    st.game.style.translate = translate;
+    st.game.style.transformOrigin = now ? '0 0' : '';
   }
   function startAnimating() {
     if (rafId) return;
@@ -2036,8 +3675,12 @@
     payout.tabIndex = 0;
     payout.title = 'Pay this window\'s balance into your wallet now';
     payout.setAttribute('aria-label', 'Pay out');
+    // Two icons in the same space, so the button is the same width with either:
+    // the pay-out arrow, and the bin shown in discard mode.
     payout.innerHTML = `<svg viewBox="0 0 10 12" width="${PAYOUT_ICON_PX}" height="${PAYOUT_ICON_PX * 1.2}" aria-hidden="true">` +
-      '<path d="M5 0.5 L9.5 5.5 H6.3 V11.5 H3.7 V5.5 H0.5 Z" fill="currentColor"/></svg>';
+      '<path class="bsf-icon-pay" d="M5 0.5 L9.5 5.5 H6.3 V11.5 H3.7 V5.5 H0.5 Z" fill="currentColor"/>' +
+      '<path class="bsf-icon-bin" style="display:none" fill="currentColor" fill-rule="evenodd" ' +
+      'd="M3.6 0.5 H6.4 V1.7 H9.5 V3.1 H0.5 V1.7 H3.6 Z M1.4 4 H8.6 L8 11.5 H2 Z M3.5 5.3 V10.2 H4.4 V5.3 Z M5.6 5.3 V10.2 H6.5 V5.3 Z"/></svg>';
     Object.assign(payout.style, {
       minWidth: '0', paddingLeft: PAYOUT_PAD_PX + 'px', paddingRight: PAYOUT_PAD_PX + 'px',
       justifyContent: 'center', cursor: 'pointer', display: 'none',
@@ -2054,8 +3697,12 @@
     balance.after(payout);
     payout.after(btn);
 
+    // Shift-click the balance: discard mode on or off for this window.
+    // (Handled for all windows at once, further up: see balanceAt.)
+
     // Correct the game's rounding slip in the balance text whenever it is written.
     watchBalance(balance);
+    shadowBalance(st, balance);
 
     // Speed button: a plain top-bar button, right of FARM BUGMONEYS.
     const speedBtn = document.createElement('button');
