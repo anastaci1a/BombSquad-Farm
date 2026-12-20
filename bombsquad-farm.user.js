@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BombSquad: FARM BUGMONEYS
 // @namespace    bombsquad-farm
-// @version      2.143.0
+// @version      2.144.0
 // @description  Adds a FARM BUGMONEYS button to BugOS BombSquad that solves every bomb automatically.
 // @match        https://28awesomebugs.org/bug-os/
 // @match        https://28awesomebugs.org/bug-os/*
@@ -374,7 +374,7 @@
   const DEBUG = true;          // set to false to silence the console
   const log = (...a) => DEBUG && console.log('%c[BSF]', 'color:#7fd4ff;font-weight:bold', ...a);
   const warn = (...a) => DEBUG && console.warn('[BSF]', ...a);
-  log('userscript loaded, v2.143.0', location.href);
+  log('userscript loaded, v2.144.0', location.href);
 
   // ---- Solver -------------------------------------------------------------
   // Returns { answer, submit } (the answer it entered and the control it clicked to
@@ -1526,6 +1526,20 @@
       }
     }
   }
+  // One bomb of the row, put where it stands on the belt.
+  function placeCar(st, car) {
+    const lean = st.camU > 1e-5 && st.camCar !== null && st.camCar !== undefined ? st.camU : 0;
+    // (Seen from close, the bombs either side of the one in front of the
+    // lens angle away from it; that one faces it squarely.)
+    const side = lean && !skipping.has('turn') ? Math.max(-32, Math.min(32, DEPTH_BOMB_TURN * Math.atan((car.x - st.camCar - (st.camOff || 0)) * lean) * 57.2958)) : 0;
+    // (The swelling and shaking of the one about to go is done here, after
+    // it has been put in its place on the belt: swelling it first would
+    // swell its distance along the belt with it, and carry it sideways.)
+    const ride = car.ride;
+    car.el.style.transform = `translate(${(car.x + (ride ? ride.x : 0)).toFixed(2)}px${ride ? `, ${ride.y.toFixed(2)}px` : ''})` +
+      (Math.abs(side) > 0.02 ? ` perspective(${(1 / lean).toFixed(0)}px) rotateY(${side.toFixed(2)}deg)` : '') +
+      (ride && ride.scale !== 1 ? ` scale(${ride.scale.toFixed(3)})` : '');
+  }
   function updateParade(st, now, dt) {
     const want = st.farming && st.speed >= STATIONARY_FROM;
     let par = st.parade;
@@ -1657,18 +1671,8 @@
       ? st.game.querySelector(`${REAL_SLOT} .bos-bombsquad-timer-pad`) || (dressed ? dressed.timer : null) : null;
     let look = null;
     if (st.camCar !== null && st.camCar !== undefined) st.camCar += par.step || 0;
-    const lean = st.camU > 1e-5 && st.camCar !== null && st.camCar !== undefined ? st.camU : 0;
     for (const car of par.cars) {
-      // (Seen from close, the bombs either side of the one in front of the
-      // lens angle away from it; that one faces it squarely.)
-      const side = lean && !skipping.has('turn') ? Math.max(-32, Math.min(32, DEPTH_BOMB_TURN * Math.atan((car.x - st.camCar - (st.camOff || 0)) * lean) * 57.2958)) : 0;
-      // (The swelling and shaking of the one about to go is done here, after
-      // it has been put in its place on the belt: swelling it first would
-      // swell its distance along the belt with it, and carry it sideways.)
-      const ride = car.ride;
-      car.el.style.transform = `translate(${(car.x + (ride ? ride.x : 0)).toFixed(2)}px${ride ? `, ${ride.y.toFixed(2)}px` : ''})` +
-        (Math.abs(side) > 0.02 ? ` perspective(${(1 / lean).toFixed(0)}px) rotateY(${side.toFixed(2)}deg)` : '') +
-        (ride && ride.scale !== 1 ? ` scale(${ride.scale.toFixed(3)})` : '');
+      placeCar(st, car);
       if (timer && (car.timer ? st.lookTick && !car.hold && timer !== car.timer : true)) syncTimer(timer, car, look || (look = timerLook(timer)));
     }
     const beltShift = (((par.beltX % par.tile) + par.tile) % par.tile) - par.tile;
@@ -3820,7 +3824,11 @@
         const shiver = BOMB_SHIVER * (hit.bw || 250) * charge * charge * charge * (1 - hush);
         ride.x = (Math.sin(hit.t * 0.062) * 0.6 + Math.sin(hit.t * 0.097 + 1) * 0.4) * shiver * 0.3;     // (hardly at all sideways: it is travelling that way already)
         ride.y = (Math.sin(hit.t * 0.071 + 2) * 0.6 + Math.sin(hit.t * 0.109 + 3) * 0.4) * shiver;
-        car.ride = ride;                               // (applied where the bomb is placed: see updateParade)
+        car.ride = ride;
+        // (Put on the bomb now, in this same picture: left to the next time
+        // the row is placed, the bomb would be a picture behind everything
+        // drawn on it, which shakes and swells by these same amounts.)
+        placeCar(st, car);
         // The heat in it, on the bomb's own picture, with a glow hugging its outline.
         car.el.style.filter = skipping.has('glow') ? '' : `brightness(${(1 + 2.6 * charge * charge * (0.88 + 0.12 * throb) + 5 * hush).toFixed(2)}) ` +
           `saturate(${(1 + 0.8 * charge).toFixed(2)}) ` +
