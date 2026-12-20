@@ -67,7 +67,7 @@ The effects watch how fast pictures are being drawn and make themselves coarser 
 
 | Command | What it does |
 |---|---|
-| `bsfSkip('lens', 'blur', ...)` | Leaves the named effects out. `bsfSkip()` puts everything back. Names: `lens`, `blur`, `tilt`, `turn`, `glow`, `impact`, `front`, `smoke`. |
+| `bsfSkip('lens', 'blur', ...)` | Leaves the named effects out. `bsfSkip()` puts everything back. Names: `lens`, `blur`, `tilt`, `turn`, `glow`, `impact`, `front`, `smoke`, `bolts`. |
 | `bsfProbe()` | Leaves each out in turn for 20 seconds, times the pictures, and prints a table. Takes about 3 minutes. |
 
 ## Notes
