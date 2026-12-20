@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BombSquad: FARM BUGMONEYS
 // @namespace    bombsquad-farm
-// @version      2.144.0
+// @version      2.176.0
 // @description  Adds a FARM BUGMONEYS button to BugOS BombSquad that solves every bomb automatically.
 // @match        https://28awesomebugs.org/bug-os/
 // @match        https://28awesomebugs.org/bug-os/*
@@ -141,13 +141,22 @@
   const STILL_EVERY = 6;               // ... every so many pictures, and the time saved is the lightning's
   const WINDUP_FIRE_PARTS = 0.9;       // how far the fire in front of the lens thins out over the bomb about to go, so that it is seen through it (0 = not at all, 1 = clean away)
   const WINDUP_BREATH_ZOOM = 0.07;     // in that breath the view pushes in this much further ...
+  const WINDUP_BREATH_DOLLY = 0.35;    // ... the camera comes this much closer still (with the lens opened to match: what is far falls back further behind the bomb) ...
+  const WINDUP_BREATH_LENS = 0.5;      // ... its fisheye bends this much harder on top of that ...
+  const WINDUP_BREATH_LOWER = 0.06;    // ... it is aimed this much lower (a share of the picture's height) ...
+  const WINDUP_BREATH_DIGIT_GLOW = [[11, 0.05], [7.5, 0.08], [5, 0.12], [3, 0.2], [1.6, 0.3]];   // ... their glow on the top layer: [how far out, in stroke widths; how strong], widest first ...
   const WINDUP_BREATH_DARKEN = 0.3;    // ... and the edges of the picture darken this much more, both easing in as time slows for it
-  const LIGHTNING_MOST = 80;           // how many bolts of lightning are alive around the bomb at the height of its last breath
-  const LIGHTNING_BUILD = 0.3;        // the share of that reached by the end of the build-up, before the breath (it climbs to this from nothing)
+  const LIGHTNING_MOST = 250;          // how many bolts of lightning are alive around the bomb at the height of its last breath
+  const LIGHTNING_FINE = 40;           // up to this many alive, each is made in full detail ...
+  const LIGHTNING_COARSE = 160;        // ... and from this many on, at its plainest (in a crowd the detail of any one is lost, and costs the same)
+  const LIGHTNING_BUILD = 0.048;       // the share of that reached by the end of the build-up, before the breath (it climbs to this from nothing)
   const LIGHTNING_LIFE_MS = [2.5, 5];  // how long a bolt takes to grow to its full length, on the scene's own clock: a flicker at full speed, about a second to watch in the last breath
   const LIGHTNING_SNAP = 0.25;         // a bolt grows a stretch at a time, as lightning does: the share of each step spent darting out (the rest it waits, before the next)
   const LIGHTNING_TAIL = 0.5;          // how much of a bolt's length stays lit behind its growing end, before its base lets go
   const LIGHTNING_LEAPS = 0.1;         // the share of bolts that leap off the bomb, rather than run over its surface
+  const LIGHTNING_LEFT = 1.13;         // the bomb's picture reaches further to the left of its middle than to the right: the lightning's shape is this much longer that way
+  const LIGHTNING_HEIGHT = [0.4, 0.14];   // ... and how deep the layer they run in is above that, as the breath begins and at the blast: it is drawn in close about the bomb, steadily, all through the breath
+  const LIGHTNING_FLOOR = 0.75;        // the underside of the bomb is closed to the lightning: how far round from straight down that reaches, either way (radians)
   const LIGHTNING_HOVER = 1.1;         // how far off the bomb's surface the ones running round it are (1 = touching)
   const WINDUP_STILL_MS = 60;          // that beat
   // Depth, while the camera is in close. The scene is not one flat sheet:
@@ -162,6 +171,7 @@
   // against the rest as the camera follows the bomb. Focus stays on the bombs; the blur on everything else
   // is its distance's too. Distances are in px behind the bombs (in front of
   // them: negative).
+  const CAM_HOLD_Y = 0.7;              // how far down the picture the camera wants the bomb it is on (smaller = aimed lower: the bomb higher, more of what is below it in view)
   const CAM_NEAR_PX = 500;             // how close the camera comes to the bombs (smaller = more violent perspective)
   const CAM_APPROACH = 1.1;            // how late in the push-in it does most of its coming closer (1 = evenly)
   // The back wall, with the panel that has the question on it: just far enough
@@ -200,9 +210,10 @@
   const FRAME_LATE = 1.3;              // ... and how much slower than the screen the pictures may come
   const FRAME_MIN_MS = 13;             // nothing is drawn more often than this (a 144 Hz screen gets every other frame)
   const PACE_REPORT_MS = 10000;        // with the effects on, how often the console is told how drawing is keeping up (0 = never)
-  let qualityAt = 0;
-  let quality = 1;
-  let renderLevel = 0;                 // (how far the effects have been coarsened: 0, 1 or 2)
+  const QUALITY_START = 3;             // which of those steps is assumed before anything has been timed: from the middle, to climb where there is room and not to begin heavy and fall
+  let qualityAt = QUALITY_START;
+  let quality = QUALITY_STEPS[QUALITY_START];
+  let renderLevel = quality < 0.45 ? 2 : quality < 0.75 ? 1 : 0;                // (how far the effects have been coarsened: 0, 1 or 2)
   function resFor(w, h, budget, most) {
     const fits = Math.sqrt((budget * quality) / Math.max(1, w * h));
     return Math.round(Math.min(window.devicePixelRatio || 1, fits, most || 9) * 100) / 100;
@@ -236,7 +247,8 @@
   const BOMB_SHIVER = 0.02;            // how far the bomb about to go shakes, at most, against its own length
   const BACK_FIRE_PAD = 0.14;          // how far past the window's sides the fire behind the bombs carries on (against its width)
   const BELT_SHADE = 0.5;              // how much darker its far edge gets with the camera in (0 = no shading)
-  const DEPTH_BOMB_TURN = 0.55;        // bombs off to the side of the camera are seen from that side: how much of that angle they turn by
+  const DEPTH_BOMB_TURN = 0.35;        // bombs off to the side of the camera are seen from that side: how much of that angle they turn by
+  const DEPTH_BOMB_TAPER = 0.4;        // ... and how much of the narrowing towards its far end a bomb so turned is given (1 = all a flat card turned that far would show, which a bomb is not)
   const DEPTH_SHADOW = 0.75;           // how dark the shadow each bomb casts on the belt is
   // The smoke under the top hangs in several overlapping sheets, one behind
   // another from the back wall to right in front of the lens, and none of
@@ -306,6 +318,7 @@
   const CHAR_MAX = 3;                   // no more than this many at once
   const AFTER_GLOW_MS = 1200;           // the blast's light on everything dies away over this
   const RELEASE_FAST = 1.6;            // for a moment after the blast things run this fast
+  const SCRAMBLE_MS = 3;               // the countdown of the bomb about to go changes this often, by the scene's own (slowed) clock: some twenty times a second through the slow motion, about once a second in its last breath
   const SLOW_LOOK_MS = 17;             // the numbers and puzzles normally change every frame; slowed, this stretches by exactly the slowdown
   const BIG_BOOM_HEIGHT = [0.95, 1.5]; // of the window's height: a random size, up to well past the top
   const BIG_BOOM_BEHIND = 0.5;         // share of explosions that go off behind the belt and the bombs, like the back row of fire
@@ -374,7 +387,7 @@
   const DEBUG = true;          // set to false to silence the console
   const log = (...a) => DEBUG && console.log('%c[BSF]', 'color:#7fd4ff;font-weight:bold', ...a);
   const warn = (...a) => DEBUG && console.warn('[BSF]', ...a);
-  log('userscript loaded, v2.144.0', location.href);
+  log('userscript loaded, v2.176.0', location.href);
 
   // ---- Solver -------------------------------------------------------------
   // Returns { answer, submit } (the answer it entered and the control it clicked to
@@ -1528,7 +1541,8 @@
   }
   // One bomb of the row, put where it stands on the belt.
   function placeCar(st, car) {
-    const lean = st.camU > 1e-5 && st.camCar !== null && st.camCar !== undefined ? st.camU : 0;
+    // (By how close the camera has come in its ordinary push-in: the bombs are not turned further by the lens being opened in the last breath.)
+    const lean = st.camTurn > 1e-5 && st.camCar !== null && st.camCar !== undefined ? st.camTurn : 0;
     // (Seen from close, the bombs either side of the one in front of the
     // lens angle away from it; that one faces it squarely.)
     const side = lean && !skipping.has('turn') ? Math.max(-32, Math.min(32, DEPTH_BOMB_TURN * Math.atan((car.x - st.camCar - (st.camOff || 0)) * lean) * 57.2958)) : 0;
@@ -1537,7 +1551,7 @@
     // swell its distance along the belt with it, and carry it sideways.)
     const ride = car.ride;
     car.el.style.transform = `translate(${(car.x + (ride ? ride.x : 0)).toFixed(2)}px${ride ? `, ${ride.y.toFixed(2)}px` : ''})` +
-      (Math.abs(side) > 0.02 ? ` perspective(${(1 / lean).toFixed(0)}px) rotateY(${side.toFixed(2)}deg)` : '') +
+      (Math.abs(side) > 0.02 ? ` perspective(${(1 / (lean * DEPTH_BOMB_TAPER)).toFixed(0)}px) rotateY(${side.toFixed(2)}deg)` : '') +
       (ride && ride.scale !== 1 ? ` scale(${ride.scale.toFixed(3)})` : '');
   }
   function updateParade(st, now, dt) {
@@ -1939,12 +1953,6 @@
       }
       return;
     }
-    // All but standing still, deep in a bomb's last breath: drawn only every
-    // so many pictures.
-    if (sm && !sm.hidden && st.still && st.fx && st.fx.stillN % STILL_EVERY) {
-      sm.owed = (sm.owed || 0) + dt;
-      return;
-    }
     // Coarsened, and with nothing going on (no camera move, no blast's smoke
     // coming up), it is drawn every other picture: it drifts slowly, and
     // moves just as far for it.
@@ -1958,6 +1966,14 @@
     if (sm && sm.owed) {
       dt += sm.owed;
       sm.owed = 0;
+    }
+    // All but standing still, deep in a bomb's last breath: most pictures it
+    // is not moved on. It is still drawn every time, though: the camera is
+    // moving, and where the smoke is in the picture, and what stands in front
+    // of it, changes with that.
+    if (sm && !sm.hidden && st.still && st.fx && st.fx.stillN % STILL_EVERY) {
+      sm.owed = dt;
+      dt = 0;
     }
     const floor = st.game.querySelector('.bos-bombsquad-floor');
     if (!floor) return;
@@ -2417,15 +2433,35 @@
     if (!back.upper || !back.upper.isConnected) {
       back.upper = document.createElement('canvas');
       back.upper.className = 'bsf-fire-back-upper';
-      back.upper.style.cssText = 'position:absolute;z-index:29;pointer-events:none';   // over the puzzle panel, under the front effects
+      back.upper.style.cssText = 'position:absolute;left:0;top:0;z-index:29;pointer-events:none';   // over the puzzle panel, under the front effects
       floor.appendChild(back.upper);
       back.upperCtx = back.upper.getContext('2d');
     }
     const bayBox = bay.getBoundingClientRect();
     const floorBox = floor.getBoundingClientRect();
     const zoom = floorBox.width / (floor.offsetWidth || 1) || 1;        // the window may be zoomed
-    const upperH = Math.max(0, Math.round((bayBox.top - floorBox.top) / zoom + bay.clientTop));
-    const upperLeft = Math.round((bayBox.left - floorBox.left) / zoom + bay.clientLeft);
+    // Where the belt area's own edge is (inside its border), exactly: it need
+    // not fall on a whole pixel (the border is 1.6px). The piece above comes
+    // down to the first line at or below that which is a whole pixel of the
+    // screen itself (which, on a scaled display, not every line is), and the
+    // layer in the belt area is hung so that its own pixels fall on the
+    // window's, and is cut off above that same line: the two meet exactly,
+    // each with a clean edge, and no sliver between them is drawn twice (a
+    // bright line) or not at all, or thinly (a dark one).
+    // (Measured from where the piece above really hangs from, which is inside
+    // any border the play area has: not from the play area's outside.)
+    back.upper.style.display = '';                     // (it can only be measured while it is there: put right again below)
+    const hung = back.upper.getBoundingClientRect();
+    const fromTop = hung.top - (parseFloat(back.upper.style.top) || 0) * zoom;
+    const fromLeft = hung.left - (parseFloat(back.upper.style.left) || 0) * zoom;
+    const edge = Math.max(0, (bayBox.top - fromTop) / zoom + (parseFloat(getComputedStyle(bay).borderTopWidth) || 0));
+    const fine = (window.devicePixelRatio || 1) * zoom;
+    let upperH = Math.ceil(edge - 0.01);
+    for (let tries = 0; tries < 8 && Math.abs(upperH * fine - Math.round(upperH * fine)) > 0.01; tries++) upperH++;
+    // (The layer in the belt area: from that line down to the belt.)
+    back.h = Math.max(0, Math.round((belt.getBoundingClientRect().top - fromTop) / zoom) - upperH);
+
+    const upperLeft = Math.round((bayBox.left - fromLeft) / zoom + bay.clientLeft);
     const key = `${w}|${upperH}|${upperLeft}|${dpr}`;
     if (back.upperKey !== key) {
       back.upperKey = key;
@@ -2440,27 +2476,31 @@
     // and the piece above stands in; but with the camera in, when the belt
     // area lets its contents out, it shows the whole fire, in one piece (two
     // pieces, each moved by the camera on its own, never quite met).
-    const allKey = `${w}|${h}|${upperH}|${dpr}`;
+    const allKey = `${w}|${back.h}|${upperH}|${dpr}|${edge.toFixed(2)}`;
     if (back.allKey !== allKey) {
       back.allKey = allKey;
       // (And wider than the belt area, either side: with the camera in and off
       // to one side, the fire back here is seen past where the window ends,
       // and is not to stop there in a line.)
       back.pad = Math.round(w * BACK_FIRE_PAD);
-      Object.assign(back.canvas.style, { left: -back.pad + 'px', top: -upperH + 'px', width: w + back.pad * 2 + 'px', height: upperH + h + 'px' });
+      Object.assign(back.canvas.style, { left: -back.pad + 'px', top: -edge.toFixed(3) + 'px', width: w + back.pad * 2 + 'px', height: upperH + back.h + 'px' });
       back.canvas.width = Math.round((w + back.pad * 2) * dpr);
-      back.canvas.height = Math.round((upperH + h) * dpr);
+      back.canvas.height = Math.round((upperH + back.h) * dpr);
     }
     back.upper.style.display = st.depth ? 'none' : '';
-    return h > 0 ? back : null;
+    return back.h > 0 ? back : null;
   }
   // ---- The staged explosion ------------------------------------------------------
   const calmImpacts = !IMPACT_FLASH || (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches);
+  let hotDigits;                       // the colour the countdown's lit strokes have (null: could not be found out)
   function coolBomb(car) {
     if (car) car.hold = false;
+    if (car && car.el && car.el.classList.contains('bsf-hot')) {
+      car.el.classList.remove('bsf-hot');
+    }
     if (!car || !car.img) return;
     car.ride = null;
-    car.el.style.filter = '';
+    car.img.style.filter = '';
   }
   function resetHit(st) {
     const fx = st.fx;
@@ -3561,7 +3601,9 @@
   // then the other, is a share of its parent's length and strength, and forks
   // again in its turn, and those again, down to twigs: the same shape at
   // every size. The stronger the bolt, the deeper and fuller its tree.
-  function boltShape(power) {
+  // (`detail`, 1 down to 0: in a crowd of them no one bolt's finer corners and
+  // twigs can be told apart, and it is made with far fewer of both.)
+  function boltShape(power, detail = 1) {
     const crook = (pts, rounds, rough) => {
       for (let r = 0; r < rounds; r++) {
         const next = [pts[0]];
@@ -3575,10 +3617,10 @@
       }
       return pts;
     };
-    const main = crook([[0, 0], [1, 0]], 4, 0.62);
+    const main = crook([[0, 0], [1, 0]], detail > 0.66 ? 4 : detail > 0.33 ? 3 : 2, 0.62);
     const forks = [];
-    const most = Math.round(8 + 44 * power);                 // (forks in all)
-    const depths = power > 0.5 ? 7 : power > 0.18 ? 5 : 4;
+    const most = Math.round((8 + 44 * power) * (0.1 + 0.9 * detail * detail));                 // (forks in all)
+    const depths = detail < 0.4 ? 2 : power > 0.5 ? 7 : power > 0.18 ? 5 : 4;
     const grow = (from, parent, depth, length) => {
       // (So many off this one, set along it, each on the other side from the last.)
       const count = Math.min(most - forks.length, Math.round((depth ? 0.6 : 1.4) + 2.2 * power + Math.random() * 1.2));
@@ -3590,7 +3632,7 @@
         side = -side;
         const way = Math.atan2(y - py, x - px) + side * (0.5 + Math.random() * 0.75);
         const reach = length * (0.45 + Math.random() * 0.33) * (1 - 0.35 * (k / (from.length - 1)));
-        const pts = crook([[x, y], [x + Math.cos(way) * reach, y + Math.sin(way) * reach]], depth < 2 ? 3 : 2, 0.6);      // (the twigs with fewer corners)
+        const pts = crook([[x, y], [x + Math.cos(way) * reach, y + Math.sin(way) * reach]], Math.max(1, (depth < 2 ? 3 : 2) - (detail > 0.66 ? 0 : detail > 0.33 ? 1 : 2)), 0.6);      // (the twigs with fewer corners)
         const made = { root: parent.root + parent.span * (k / (from.length - 1)), span: reach, pts, weight: Math.pow(0.62, depth + 1) };
         forks.push(made);
         if (depth + 1 < depths && reach > 0.025 && forks.length < most) grow(pts, made, depth + 1, reach);
@@ -3637,9 +3679,48 @@
     // How far the belt will carry it while time slows.
     let ride = 0;
     for (let t = 0; t < hit.ms + holdMs(hit.ms); t += 10) ride += par.target * windupSlow(t, hit.ms) * 10;
-    const k = Math.round((landing - probe.x - ride) / par.spacing);
+    let k = Math.round((landing - probe.x - ride) / par.spacing);
+    // (The nearest bomb to that spot may be one that ends up past it, part out
+    // of the picture: then the one inside it is taken. Settled here, once: the
+    // choice is not gone back on later.)
+    const ends = probe.x + k * par.spacing + ride;
+    if (Math.abs(ends) > half && par.spacing < half * 2) k -= Math.sign(ends);
     hit.carX = probe.x + k * par.spacing;
     return true;
+  }
+  // The strokes of a bomb's countdown, each in its own shape, placed from the
+  // middle of the bomb's picture and in the effects' own measure. (Taken from a
+  // bomb standing as the game draws it: see measureBomb.)
+  function digitStrokes(timer, box, k) {
+    const strokes = [];
+    if (!timer) return strokes;
+    const cx = box.left + box.width / 2;
+    const cy = box.top + box.height / 2;
+    for (const el of timer.querySelectorAll('*')) {
+      if (el.children.length) continue;
+      const r = el.getBoundingClientRect();
+      if (!(r.width > 0 && r.height > 0 && r.width < box.width / 4)) continue;
+      // (In the stroke's own shape: cut to a polygon or round-cornered, as the page has it.)
+      const x = (r.left - cx) * k;
+      const y = (r.top - cy) * k;
+      const wide = r.width * k;
+      const tall = r.height * k;
+      const look = getComputedStyle(el);
+      const cut = /^polygon\((.+)\)$/.exec(look.clipPath || '');
+      const shape = new Path2D();
+      const at = (v, size, own) => (v.endsWith('%') ? (parseFloat(v) / 100) * size : parseFloat(v) * (own ? size / own : 1));
+      const points = cut && cut[1].replace(/^(nonzero|evenodd)\s*,/, '').split(',').map((pt) => pt.trim().split(/\s+/));
+      if (points && points.length > 2 && points.every((pt) => pt.length === 2 && !Number.isNaN(parseFloat(pt[0])) && !Number.isNaN(parseFloat(pt[1])))) {
+        points.forEach((pt, i) => shape[i ? 'lineTo' : 'moveTo'](x + at(pt[0], wide, el.offsetWidth), y + at(pt[1], tall, el.offsetHeight)));
+        shape.closePath();
+      } else {
+        const round = parseFloat(look.borderTopLeftRadius) || 0;
+        const scale = el.offsetWidth ? wide / el.offsetWidth : 1;
+        shape.roundRect(x, y, wide, tall, Math.min(Math.min(wide, tall) / 2, /%$/.test(look.borderTopLeftRadius) ? (round / 100) * Math.min(wide, tall) : round * scale));
+      }
+      strokes.push([shape, Math.min(wide, tall), x, y]);
+    }
+    return strokes;
   }
   // Where the bombs stand in the play area, and how big they are: measured
   // when a bomb is picked, and again if the window changes size while that
@@ -3652,8 +3733,13 @@
     // shaking, and not turned to the camera.)
     const probe = par.cars.find((car) => !car.hold) || par.cars[0];
     probe.el.style.transform = `translate(${probe.x.toFixed(2)}px)`;
-    const floor = fx.canvas.parentElement.getBoundingClientRect();
-    const zoom = floor.width / (fx.canvas.parentElement.offsetWidth || 1) || 1;
+    const frame = fx.canvas.parentElement;
+    const outer = frame.getBoundingClientRect();
+    const zoom = outer.width / (frame.offsetWidth || 1) || 1;
+    // (From where the effects' picture itself starts: inside the play area's
+    // border, not at its outer edge. Measured from the outer edge, everything
+    // drawn on the bomb would sit that border's width down and to the right of it.)
+    const floor = { left: outer.left + frame.clientLeft * zoom, top: outer.top + frame.clientTop * zoom };
     const bay = par.bay.getBoundingClientRect();
     const art = (probe.img || probe.el).getBoundingClientRect();
     if (!art.height) return null;
@@ -3662,6 +3748,7 @@
     hit.base = (art.bottom - floor.top) / zoom;
     hit.bw = art.width / zoom;
     hit.bh = art.height / zoom;
+    hit.strokes = digitStrokes(probe.timer, art, 1 / zoom);
     hit.sizeKey = `${fx.w}|${fx.h}`;
     if ((!par.shade || par.shadeKey !== hit.sizeKey) && probe.img) {
       // Where a bomb's shadow lies: under its picture, a little wider than it.
@@ -3712,9 +3799,11 @@
     } else if (hit.riding && hit.phase !== 'release' && st.parade) {
       const par = st.parade;
       hit.carX += par.step || 0;                     // riding the belt with the others
-      // It must be in view when it blows. Should it be heading for anywhere
-      // else (the belt changed speed, a frame came late), the choice moves to
-      // the bomb in the row that will be nearest the chosen spot instead.
+      // Once chosen, it is the one: the choice is not moved to its neighbour
+      // for the sake of a better spot, however late or early it is running.
+      // The one exception is a bomb that would not be in the picture at all
+      // when it blows (the belt was turned round under it): then the bomb in
+      // the row that will be nearest the chosen spot is taken instead.
       if (par.spacing) {
         let ride = 0;
         if (hit.phase === 'windup') {
@@ -3723,10 +3812,8 @@
         const room = Math.max(0, par.bay.clientWidth / 2 - (hit.bw || par.spacing) * 0.6);
         const landing = hit.carX + ride;
         const want = Math.max(-room, Math.min(room, hit.land || 0));
-        // (Only if it would blow out of view: once the camera is on a bomb,
-        // nobody holding it would swing to the next one along for the sake of
-        // a better spot.)
-        if (Math.abs(landing) > room) hit.carX -= Math.round((landing - want) / par.spacing) * par.spacing;
+        const gone = par.bay.clientWidth / 2 + (hit.bw || par.spacing) * 0.5;      // (all of it past the edge)
+        if (Math.abs(landing) > gone) hit.carX -= Math.round((landing - want) / par.spacing) * par.spacing;
       }
     }
     // (The window has changed size under it: where the bombs stand has to be found again.)
@@ -3763,13 +3850,9 @@
       const drawn = Math.max(0, Math.min(1, (hit.t - (total - hushMs(hit.ms))) / (hushMs(hit.ms) - stillMs(hit.ms))));
       const inBreath = drawn * drawn * drawn * (drawn * (drawn * 6 - 15) + 10);
       st.fxZoom = 1 + (hit.zoom - 1) * hit.focus + WINDUP_BREATH_ZOOM * inBreath;
-      // The edges darken around the bomb ...
-      const dark = ctx.createRadialGradient(originX, hit.y, reach * 0.08, originX, hit.y, reach * 0.75);
-      dark.addColorStop(0, 'rgba(0,0,0,0)');
-      dark.addColorStop(0.45, `rgba(0,0,0,${(WINDUP_BREATH_DARKEN * 0.45 * inBreath).toFixed(3)})`);     // (closing in further, for the breath)
-      dark.addColorStop(1, `rgba(0,0,0,${Math.min(1, WINDUP_DARKEN * e + WINDUP_BREATH_DARKEN * inBreath).toFixed(3)})`);
-      ctx.fillStyle = dark;
-      ctx.fillRect(0, 0, w, h);
+      st.breathIn = inBreath;
+      // (The edges darken around the bomb as the camera goes in: see applyLook.)
+      st.vignette = true;
       // ... and the bomb itself gives it away: it blinks hot, faster and
       // faster, swelling a little with each blink; light breaks out of it
       // along a few seams; flecks are drawn in towards it; and in the last
@@ -3784,10 +3867,11 @@
       // Its countdown has come loose from the others': every digit a new
       // random one each frame, which the slow motion lets you see happen.
       hit.scramble += dt * st.slow;
-      const turn = Math.floor(hit.scramble / SLOW_LOOK_MS);
+      // (In its last breath they stop: every stroke of every digit lit, 88:88.88.)
+      const turn = inBreath > 0.02 ? -1 : Math.floor(hit.scramble / SCRAMBLE_MS);
       if (turn !== hit.scrambleTurn) {
         hit.scrambleTurn = turn;
-        hit.digits = Array.from({ length: 12 }, () => Math.floor(Math.random() * 10));
+        hit.digits = Array.from({ length: 12 }, () => (turn === -1 ? 8 : Math.floor(Math.random() * 10)));
       }
       if (car && car.timer && (car.timer !== hit.scrambled || turn !== hit.scrambledTurn)) {
         hit.scrambled = car.timer;                   // (the belt gives every bomb a fresh copy of the timer now and then)
@@ -3809,6 +3893,26 @@
       const charge = Math.pow(ease(p), WINDUP_CHARGE_CURVE);
       const breath = Math.max(0, Math.min(1, (hit.t - (total - hushMs(hit.ms))) / (hushMs(hit.ms) - stillMs(hit.ms))));
       const hush = breath * breath * breath * (breath * (breath * 6 - 15) + 10);     // no step in it, nor in its speed or acceleration
+      // In that breath everything burning on it turns from its orange to the
+      // lightning's blue, as the countdown does and in step with it: each
+      // colour to the one as bright that is as blue as it was red.
+      const tone = (r, g, b) => `${Math.round(r + (b - r) * hush)},${Math.round(g)},${Math.round(b + (r - b) * hush)}`;
+      // In that breath its countdown goes white-hot (drawn over it, with the
+      // bomb's light: see below). Its own digits are left just as they are
+      // while that comes up over them, and are put out in one step once it is
+      // fully there: fading them as well would be the change made twice over.
+      // (Marked on the bomb itself, not on its countdown: that is a copy of the
+      // game's, made afresh or put back as the game's is whenever the game's
+      // changes, and a mark on it would be lost each time.)
+      if (car && car.el) {
+        if (hotDigits === undefined) {
+          hotDigits = document.createElement('style');
+          hotDigits.textContent = '.bsf-hot :empty:not(img){visibility:hidden !important}';
+          document.head.appendChild(hotDigits);
+        }
+        const full = hush > 0.995 && !!(hit.strokes && hit.strokes.length) && !skipping.has('digits');
+        if (full !== car.el.classList.contains('bsf-hot')) car.el.classList.toggle('bsf-hot', full);
+      }
       // It breathes: slowly at first, quicker and deeper as it nears the end,
       // in sharply and out slowly, never quite the same twice.
       hit.blink += (dt * (1.1 + 4.2 * charge)) / 1000;
@@ -3830,9 +3934,11 @@
         // drawn on it, which shakes and swells by these same amounts.)
         placeCar(st, car);
         // The heat in it, on the bomb's own picture, with a glow hugging its outline.
-        car.el.style.filter = skipping.has('glow') ? '' : `brightness(${(1 + 2.6 * charge * charge * (0.88 + 0.12 * throb) + 5 * hush).toFixed(2)}) ` +
+        // (On the picture alone: its countdown is left as it is, so that the
+        // digits keep the colour they are given.)
+        car.img.style.filter = skipping.has('glow') ? '' : `brightness(${(1 + 2.6 * charge * charge * (0.88 + 0.12 * throb) + 5 * hush).toFixed(2)}) ` +
           `saturate(${(1 + 0.8 * charge).toFixed(2)}) ` +
-          `drop-shadow(0 0 ${(4 + 18 * charge).toFixed(1)}px rgba(255,${Math.round(120 + 110 * charge)},60,${(0.9 * charge).toFixed(2)}))`;
+          `drop-shadow(0 0 ${(4 + 18 * charge).toFixed(1)}px rgba(${tone(255, 120 + 110 * charge, 60)},${(0.9 * charge).toFixed(2)}))`;
       }
       if (hit.bw) {
         const { bw, bh } = hit;
@@ -3891,8 +3997,8 @@
         ctx.scale(1, 0.26);
         const pool = bw * (0.6 + 1.3 * grow);
         const ground = ctx.createRadialGradient(0, 0, 0, 0, 0, pool);
-        ground.addColorStop(0, `rgba(255,160,60,${(0.5 * charge).toFixed(3)})`);
-        ground.addColorStop(1, 'rgba(255,90,20,0)');
+        ground.addColorStop(0, `rgba(${tone(255, 160, 60)},${(0.5 * charge).toFixed(3)})`);
+        ground.addColorStop(1, `rgba(${tone(255, 90, 20)},0)`);
         ctx.fillStyle = ground;
         ctx.fillRect(-pool, -pool, pool * 2, pool * 2);
         ctx.restore();
@@ -3921,12 +4027,37 @@
             ctx.fill();
           }
         };
-        rays(9, bh * (1.2 + 4.2 * grow), 0.17, '255,120,30', 0.24 * charge, 0.00012, 1);
-        rays(7, bh * (0.9 + 2.5 * grow), 0.075, '255,200,90', 0.44 * charge, -0.0002, 2);
-        rays(11, bh * (0.6 + 1.4 * grow), 0.024, '255,250,230', 0.85 * charge, 0.00035, 3);
+        rays(9, bh * (1.2 + 4.2 * grow), 0.17, tone(255, 120, 30), 0.24 * charge, 0.00012, 1);
+        rays(7, bh * (0.9 + 2.5 * grow), 0.075, tone(255, 200, 90), 0.44 * charge, -0.0002, 2);
+        rays(11, bh * (0.6 + 1.4 * grow), 0.024, tone(255, 250, 230), 0.85 * charge, 0.00035, 3);
+        // Its countdown, in the last breath, as bright as the lightning and
+        // made as the lightning is: a white core with the deep blue edge
+        // about it. Drawn here, over the red and the haze that lie on the
+        // scene: the bomb's own digits are under those, and can be no whiter
+        // than the bomb's highlights are. (Under the heat at its heart and
+        // under the lightning, both of which come after. Measured once: the
+        // strokes of the digits do not move on the bomb.)
+        if (hush > 0.03 && hit.strokes && hit.strokes.length && !skipping.has('digits')) {
+          ctx.save();
+          ctx.globalCompositeOperation = 'source-over';
+          ctx.translate(hit.x, hit.y);
+          ctx.lineJoin = 'round';
+          // (The blue about them spread wide and falling away softly, in
+          // rings laid one over another: a hard rim looks painted on.)
+          for (const [reach, alpha] of WINDUP_BREATH_DIGIT_GLOW) {
+            ctx.strokeStyle = `rgba(60,115,255,${(alpha * hush).toFixed(3)})`;
+            for (const [shape, thick] of hit.strokes) {
+              ctx.lineWidth = thick * reach;
+              ctx.stroke(shape);
+            }
+          }
+          ctx.fillStyle = `rgba(255,255,255,${hush.toFixed(3)})`;
+          for (const [shape] of hit.strokes) ctx.fill(shape);
+          ctx.restore();
+        }
         // The heat at its heart: small and tight, not a haze.
         const heart = bh * (0.45 + 0.75 * charge) * (1 - 0.3 * hush);
-        for (const [share, rgb, alpha] of [[1, '255,130,40', 0.34], [0.6, '255,215,110', 0.46], [0.3, '255,255,245', 0.62 * (0.8 + 0.2 * throb) + 0.4 * hush]]) {
+        for (const [share, rgb, alpha] of [[1, tone(255, 130, 40), 0.34], [0.6, tone(255, 215, 110), 0.46], [0.3, tone(255, 255, 245), 0.62 * (0.8 + 0.2 * throb) + 0.4 * hush]]) {
           const glow = ctx.createRadialGradient(hit.x, hit.y, 0, hit.x, hit.y, heart * share);
           glow.addColorStop(0, `rgba(${rgb},${Math.min(1, alpha * charge).toFixed(3)})`);
           glow.addColorStop(1, `rgba(${rgb},0)`);
@@ -3936,9 +4067,9 @@
         // A thin streak of light across it, fading out to both sides.
         const along = bw * (0.5 + 1.0 * grow);
         const streak = ctx.createLinearGradient(hit.x - along, 0, hit.x + along, 0);
-        streak.addColorStop(0, 'rgba(255,240,210,0)');
-        streak.addColorStop(0.5, `rgba(255,250,235,${(0.75 * charge).toFixed(3)})`);
-        streak.addColorStop(1, 'rgba(255,240,210,0)');
+        streak.addColorStop(0, `rgba(${tone(255, 240, 210)},0)`);
+        streak.addColorStop(0.5, `rgba(${tone(255, 250, 235)},${(0.75 * charge).toFixed(3)})`);
+        streak.addColorStop(1, `rgba(${tone(255, 240, 210)},0)`);
         ctx.fillStyle = streak;
         ctx.fillRect(hit.x - along, hit.y - (0.6 + 0.8 * charge), along * 2, 1.2 + 1.6 * charge);
         // Flecks drawn in towards it, one after another; all at once in the hush.
@@ -3953,7 +4084,7 @@
           const phase = frac(clock / 420 + hit.t / 2600 + i * 0.618 + hush * 0.5);
           const from = bw * 0.45 + (130 + rnd() * 170) * (1 - phase) * (1 - 0.6 * hush);
           const len = 6 + 20 * phase;
-          ctx.strokeStyle = `rgba(255,${190 + Math.round(60 * rnd())},120,${(phase * charge * 0.9).toFixed(3)})`;
+          ctx.strokeStyle = `rgba(${tone(255, 190 + Math.round(60 * rnd()), 120)},${(phase * charge * 0.9).toFixed(3)})`;
           ctx.lineWidth = 1 + rnd() * 1.6;
           ctx.beginPath();
           ctx.moveTo(hit.x + Math.cos(angle) * from * 1.25, hit.y + Math.sin(angle) * from * 0.8);
@@ -3988,7 +4119,7 @@
           sp.x += sp.vx * tick;
           sp.y += sp.vy * tick;
           const left = 1 - sp.age / sp.life;
-          ctx.strokeStyle = `rgba(255,${sp.warm + 50 > 255 ? 255 : sp.warm + 50},${sp.warm - 40},${Math.min(1, left * 1.6).toFixed(3)})`;
+          ctx.strokeStyle = `rgba(${tone(255, Math.min(255, sp.warm + 50), sp.warm - 40)},${Math.min(1, left * 1.6).toFixed(3)})`;
           ctx.lineWidth = sp.size;
           ctx.beginPath();
           ctx.moveTo(sp.x, sp.y);
@@ -4021,10 +4152,19 @@
         const girth = (halfTall + halfDeep) * 0.55;                // (about how far one radian round it is, on its surface)
         const push = (t, e) => Math.sign(t) * Math.pow(Math.abs(t), e);   // (a circle pushed out towards a square)
         const onBomb3 = (along, round, up) => {
-          const fat = push(Math.cos(along), 0.25) * up;              // (full girth nearly to the ends, then rounding in; past an end, it is the other side)
-          const x = halfLong * Math.sin(along);
-          const y = fat * push(Math.cos(round), 0.5) * halfTall;
-          const z = fat * push(Math.sin(round), 0.5) * halfDeep;
+          const over = Math.cos(along);
+          const fat = Math.pow(Math.abs(over), 0.25) * up;           // (full girth nearly to the ends, then rounding in; past an end, it is the other side)
+          const x = halfLong * Math.sin(along) * (Math.sin(along) < 0 ? LIGHTNING_LEFT : 1);
+          // The underside of the bomb, where it lies on the belt, is a wall to
+          // the lightning: its world stops short of it on both sides, and what
+          // runs up against that edge is turned back the way it came, as off a
+          // mirror. (`turn`: how far round it really is, from straight down.)
+          let turn = (round + (over < 0 ? 3.14159265 : 0)) % 6.2831853;
+          if (turn < 0) turn += 6.2831853;
+          if (turn < LIGHTNING_FLOOR) turn = 2 * LIGHTNING_FLOOR - turn;
+          else if (turn > 6.2831853 - LIGHTNING_FLOOR) turn = 2 * (6.2831853 - LIGHTNING_FLOOR) - turn;
+          const y = fat * push(Math.cos(turn), 0.5) * halfTall;
+          const z = fat * push(Math.sin(turn), 0.5) * halfDeep;
           return [x + z * 0.2, y * 0.93 - z * 0.37, z];          // (from the bomb's middle)
         };
         // The lightning keeps the scene's own time: it is as fast as lightning
@@ -4035,23 +4175,31 @@
         // breath, where there are the most. Each has its length of life and is
         // gone at the end of it; a new one starts only when there are fewer
         // than there should be (one at a time, so they are not in step).
-        const wanted = Math.round(LIGHTNING_MOST * (LIGHTNING_BUILD * Math.pow(charge, 1.4) + (1 - LIGHTNING_BUILD) * hush));
+        // (Through the breath both the number of them and how close about the
+        // bomb they are kept go steadily, from its first moment to the blast:
+        // not by the easing into it, which is over well before the end.)
+        const squeeze = Math.max(0, Math.min(1, (hit.t - (total - hushMs(hit.ms))) / hushMs(hit.ms)));
+        const wanted = Math.round(LIGHTNING_MOST * (LIGHTNING_BUILD * Math.pow(charge, 1.4) + (1 - LIGHTNING_BUILD) * squeeze));
         hit.boltCarry = Math.min(LIGHTNING_LIFE_MS[0], (hit.boltCarry || 0) + pace);
-        while (bolts.length < wanted && hit.boltCarry >= 0) {
+        // (In the breath time all but stands still, and by its clock there
+        // would not be time to start them all: there, a few more each picture regardless.)
+        let extra = squeeze > 0 ? 8 : 0;
+        while (bolts.length < wanted && (hit.boltCarry >= 0 || extra-- > 0)) {
           hit.boltCarry -= (LIGHTNING_LIFE_MS[0] / Math.max(4, wanted)) * (0.5 + Math.random());
           // Each has its power: most are slight, a few strong. The strong are
           // thicker, quicker, run further round the bomb and fork more.
           const power = Math.pow(Math.random(), 2.2);
-          const made = { shape: boltShape(power), power, q: 0, life: (LIGHTNING_LIFE_MS[0] + Math.random() * (LIGHTNING_LIFE_MS[1] - LIGHTNING_LIFE_MS[0])) * (1.35 - 0.75 * power), flick: Math.random() * 100 };
+          const made = { shape: boltShape(power, 1 - Math.max(0, Math.min(1, (wanted - LIGHTNING_FINE) / (LIGHTNING_COARSE - LIGHTNING_FINE)))), power, q: 0, life: (LIGHTNING_LIFE_MS[0] + Math.random() * (LIGHTNING_LIFE_MS[1] - LIGHTNING_LIFE_MS[0])) * (1.35 - 0.75 * power), flick: Math.random() * 100 };
           if (Math.random() >= LIGHTNING_LEAPS) {
             // (On the bomb's surface: round its length, or round its middle.)
             // (In the bomb's surface: starting anywhere on it, heading any way, so long, so far off it.)
             made.orbiter = {
               own: Math.random(), along: Math.asin(Math.random() * 2 - 1), round: Math.random() * 6.283, way: Math.random() * 6.283,
-              long: bw * (0.22 + 0.85 * power) * (0.8 + Math.random() * 0.4), up: LIGHTNING_HOVER + Math.random() * 0.14,
+              long: bw * (0.22 + 0.85 * power) * (0.8 + Math.random() * 0.4), rise: Math.random(),
             };
           } else {
-            const at = Math.random() * 6.283;
+            // (From anywhere round the near face but its bottom edge.)
+            const at = 1.5708 + LIGHTNING_FLOOR + Math.random() * (6.283 - 2 * LIGHTNING_FLOOR);
             const lean = at + (Math.random() - 0.5) * 1.5;
             const far = bw * (0.05 + 0.2 * power) * (0.6 + 0.4 * charge);
             made.at = at;
@@ -4088,7 +4236,13 @@
           const WIDE = [0.45, 0.8, 1.3, 2, 2.9];
           const LIT = [0.4, 0.7, 1];
           const paths = [[], []];                      // (far side, near side)
+          const crowded = bolts.length > LIGHTNING_COARSE * 0.6;
           const dots = [null, null];
+          // (Behind the bomb, and within its outline: hidden by it.)
+          const inL = -halfLong * LIGHTNING_LEFT + halfTall * 0.2;
+          const inR = halfLong - halfTall * 0.2;
+          const inY = halfTall * 0.8;
+          const behind = (px, py, pz) => pz < 0 && px > inL && px < inR && py > -inY && py < inY;
           const laid = (b) => {
             let place;
             if (b.orbiter) {
@@ -4096,7 +4250,8 @@
               const o = b.orbiter;
               const cw = Math.cos(o.way) * o.long;
               const sw = Math.sin(o.way) * o.long;
-              place = (u, v) => onBomb3(o.along + (u * cw - v * sw) / halfLong, o.round + (u * sw + v * cw) / girth, o.up + 0.05 * Math.sin(u * 9 + v * 13 + b.flick));
+              // (`deep`: how deep the layer it runs in is. Each point is kept at both depths, the deep and the shallow.)
+              place = (u, v, deep) => onBomb3(o.along + (u * cw - v * sw) / halfLong, o.round + (u * sw + v * cw) / girth, LIGHTNING_HOVER + deep * (o.rise + 0.3 * Math.sin(u * 9 + v * 13 + b.flick)));
             } else {
               // (These leap off the near face.)
               const x0 = Math.cos(b.at) * bw * 0.44;
@@ -4104,12 +4259,21 @@
               const [dx, dy] = b.reach;
               place = (u, v) => [x0 + dx * u - dy * v, y0 + dy * u + dx * v, 1];
             }
+            // (A line all of which is behind the bomb is never seen: it is
+            // found out here, the once, and nothing more is done with it.)
             const line = (from, more) => {
               const pts = new Float32Array(from.length * 3);
-              from.forEach(([u, v], k) => pts.set(place(u, v), k * 3));
-              return { pts, n: from.length, ...more };
+              const low = b.orbiter ? new Float32Array(from.length * 3) : pts;
+              let shows = false;
+              from.forEach(([u, v], k) => {
+                const at = place(u, v, LIGHTNING_HEIGHT[0]);
+                pts.set(at, k * 3);
+                if (low !== pts) low.set(place(u, v, LIGHTNING_HEIGHT[1]), k * 3);
+                if (!behind(at[0], at[1], at[2])) shows = true;
+              });
+              return shows ? { pts, low, n: from.length, ...more } : null;
             };
-            return [line(b.shape.main, { root: 0, span: 1, weight: 1, tail: LIGHTNING_TAIL }), ...b.shape.forks.map((f) => line(f.pts, { root: f.root, span: f.span, weight: f.weight, tail: LIGHTNING_TAIL * 0.7 }))];
+            return [line(b.shape.main, { root: 0, span: 1, weight: 1, tail: LIGHTNING_TAIL }), ...b.shape.forks.map((f) => line(f.pts, { root: f.root, span: f.span, weight: f.weight, tail: LIGHTNING_TAIL * 0.7 }))].filter(Boolean);
           };
           // Its strength over its life: slight as it starts, swelling, then
           // thinning away again as it runs out.
@@ -4146,7 +4310,7 @@
               if (alpha < 0.06) continue;
               const width = 0.25 + thick * line.weight * own;
               const slot = (width < 0.62 ? 0 : width < 1.05 ? 1 : width < 1.65 ? 2 : width < 2.45 ? 3 : 4) * 3 + (alpha < 0.55 ? 0 : alpha < 0.85 ? 1 : 2);
-              const { pts } = line;
+              const { pts, low } = line;
               let side = -1;
               let path = null;
               let x = 0;
@@ -4155,10 +4319,15 @@
                 const k = Math.min(steps - 1, Math.floor(f));
                 const t = f - k;
                 const i = k * 3;
-                x = cx + pts[i] + (pts[i + 3] - pts[i]) * t;
-                y = cy + pts[i + 1] + (pts[i + 4] - pts[i + 1]) * t;
-                const now = pts[i + 2] + (pts[i + 5] - pts[i + 2]) * t >= 0 ? 1 : 0;
-                if (now === side) path.lineTo(x, y);
+                // (Between the deep layer and the shallow one, by how far through the breath it is.)
+                const ax = pts[i] + (low[i] - pts[i]) * squeeze;
+                const ay = pts[i + 1] + (low[i + 1] - pts[i + 1]) * squeeze;
+                x = cx + ax + (pts[i + 3] + (low[i + 3] - pts[i + 3]) * squeeze - ax) * t;
+                y = cy + ay + (pts[i + 4] + (low[i + 4] - pts[i + 4]) * squeeze - ay) * t;
+                const now = pts[i + 2] + (pts[i + 5] - pts[i + 2]) * t >= 0 ? 1 : behind(x - cx, y - cy, -1) ? 2 : 0;
+                if (now === side) {
+                  if (now < 2) path.lineTo(x, y);
+                } else if (now === 2) side = 2;                  // (gone behind the bomb: nothing is drawn of it there)
                 else {
                   side = now;
                   path = paths[now][slot] || (paths[now][slot] = new Path2D());
@@ -4170,8 +4339,9 @@
               put(lo);
               for (let k = Math.floor(lo) + 1; k < hi; k++) put(k);
               put(hi);
-              if (upTo < 1) {
-                // (The end that is feeling its way is the brightest thing on it.)
+              if (upTo < 1 && side < 2 && (!crowded || line.weight === 1)) {
+                // (The end that is feeling its way is the brightest thing on it.
+                // In a crowd, only the ends of the channels themselves.)
                 const dot = dots[side] || (dots[side] = new Path2D());
                 const r = 0.35 + 1.2 * b.power * line.weight;
                 dot.moveTo(x + r, y);
@@ -4179,13 +4349,15 @@
               }
             }
           }
-          ctx.lineJoin = 'round';
-          ctx.lineCap = 'round';
+          // (In a crowd the corners and ends are left square, which is far
+          // quicker to draw and cannot be told apart at that density.)
+          ctx.lineJoin = crowded ? 'bevel' : 'round';
+          ctx.lineCap = crowded ? 'butt' : 'round';
           const paint = (side) => {
             paths[side].forEach((path, slot) => {
               const width = WIDE[Math.floor(slot / 3)];
               const alpha = LIT[slot % 3];
-              if (renderLevel >= 2 || slot < 3) {
+              if (renderLevel >= 2 || slot < (crowded ? 9 : 3) || (crowded && side === 0)) {
                 // (Coarsest, and for the finest twigs: one stroke for glow and core together.)
                 ctx.strokeStyle = `rgba(150,190,255,${alpha})`;
                 ctx.lineWidth = width * 1.5;
@@ -4209,7 +4381,7 @@
           ctx.save();
           ctx.beginPath();
           ctx.rect(hit.x - bw * 3, hit.y - bh * 4, bw * 6, bh * 8);
-          ctx.roundRect(hit.x - halfLong, hit.y - halfTall, halfLong * 2, halfTall * 2, halfTall * 0.45);
+          ctx.roundRect(hit.x - halfLong * LIGHTNING_LEFT, hit.y - halfTall, halfLong * (1 + LIGHTNING_LEFT), halfTall * 2, halfTall * 0.45);
           ctx.clip('evenodd');
           ctx.globalAlpha = 0.6;
           paint(0);
@@ -4390,6 +4562,8 @@
     // The staged explosion (wind-up, impact frames, release). Everything drawn
     // after this runs on the window's slowed clock.
     st.still = false;
+    st.breathIn = 0;
+    st.vignette = false;
     runHit(st, fx, w, h, dt, booms && boom.state === 'ready');
     fx.stillN = st.still ? (fx.stillN || 0) + 1 : 0;
     const fdt = dt * st.slow;
@@ -4451,10 +4625,13 @@
           // (Only the part in the belt area can be seen.)
           back.ctx.save();
           back.ctx.beginPath();
-          back.ctx.rect(0, back.upperH, back.w, back.h);
+          back.ctx.rect(0, back.upperH - 2, back.w, back.h + 2);
           back.ctx.clip();
           clipped.add(back.ctx);
         }
+        // (Where it takes over from the piece above: see ensureBackFire.)
+        const cut = back.whole ? '' : `inset(${back.upperH}px 0 0 0)`;
+        if (back.cut !== cut) back.canvas.style.clipPath = back.cut = cut;
         runFireRow(fx.backFire, back.ctx, back.w, ground, fireScale, wanted, fdt, !!heatTarget, strength);
         drawAfterSmoke(fx, back.ctx, back.left, ground);
         drawChars(st, fx, back, fdt);
@@ -4821,7 +4998,7 @@
     let now = st.camNow;
     if (!now) {
       if (!cam || zoomTo <= 1.0005) return false;
-      now = st.camNow = { z: 1, tx: 0, ty: 0, w: cam.w, h: cam.h, axes: [1, 0, 0].map((p) => ({ p, v: 0, a1: 0, a: 0 })), t: 0, hand: Math.random() * 100, v: 0, lastBx: null };
+      now = st.camNow = { z: 1, tx: 0, ty: 0, w: cam.w, h: cam.h, markY: cam.by, axes: [1, cam.w * 0.5, cam.by].map((p) => ({ p, v: 0, a1: 0, a: 0 })), t: 0, hand: Math.random() * 100, v: 0, lastBx: null };
     }
     if (cam) Object.assign(now, { w: cam.w, h: cam.h, bx: clamp(cam.bx, 0, cam.w), by: cam.by });
     // Somebody is holding this camera. They keep the bomb in frame, but not
@@ -4829,6 +5006,8 @@
     // slightly ahead of its movement or fall behind it, and their push-in is
     // not quite steady.
     now.t += dt;
+    // (How far into a bomb's last breath, for the lens: followed softly, so that it lets go without a step when the bomb goes.)
+    now.breath = (now.breath || 0) + ((st.breathIn || 0) - (now.breath || 0)) * (1 - Math.exp(-dt / 150));
     if (cam) {
       const moved = now.lastBx === null || dt <= 0 ? 0 : (cam.bx - now.lastBx) / dt;
       now.lastBx = cam.bx;
@@ -4859,16 +5038,39 @@
     // came away from it as the room opened: a lurch, as if finding the bomb
     // again.)
     const zoomNow = Math.max(1, now.z);
+    // (In a bomb's last breath it is aimed a little lower: enough that the
+    // further push-in of that breath leaves the foot of the picture about
+    // where it was, and sends the rest up and out.)
+    const more = WINDUP_BREATH_ZOOM * (now.breath || 0);
+    const lower = (now.h * (1 - CAM_HOLD_Y) * more) / Math.max(1, zoomNow - more);
     let to = [
       zoomHeld,
       cam ? within(now.w * 0.5 - zoomNow * cam.bx + offX, now.w - zoomNow * now.w) : 0,
-      cam ? within(now.h * 0.78 - zoomNow * cam.by + offY, now.h - zoomNow * now.h) : 0,
+      // (... and a little lower again: as far as there is picture left below.)
+      cam ? Math.max(now.h - zoomNow * now.h, within(now.h * CAM_HOLD_Y - zoomNow * cam.by + offY - lower, now.h - zoomNow * now.h) - now.h * WINDUP_BREATH_LOWER * (now.breath || 0)) : 0,
     ];
     // Each of the three (how far in, where across, where up and down) is
     // drawn towards where it should be as by a damped spring; the pull is
     // capped, softly, and reaches the camera through two soft stages. So its
     // acceleration has a ceiling, and neither that nor its rate of change
     // ever steps, whatever the target does (jumping to another bomb included).
+    // What is drawn along is how far in the camera is, and which point of the
+    // scene it has at its mark in the picture (the middle, where it holds the
+    // bombs): not how far the picture is slid. So pushing in is always about
+    // that mark (across: the middle), and whatever it is on stays there, however far behind the
+    // pan is running. (Drawn along as how far the picture is slid, with the
+    // push-in made about the picture's corner, the pan had to make up for the
+    // push-in as well as find the bomb: and running behind it, as it does,
+    // everything was first carried down and away from the corner, the wrong
+    // way, and only then brought back up to where it was wanted.)
+    const markX = now.w * 0.5;
+    // (Its mark is at the height the bombs are at, so that pushing in does not
+    // itself carry them up or down: where in the picture they are wanted is
+    // for the pan to bring about.)
+    const markY = now.markY;
+    // (With nothing to be on, it comes back out about that same mark.)
+    to[1] = cam ? (markX - to[1]) / zoomNow : markX;
+    to[2] = cam ? (markY - to[2]) / zoomNow : markY;
     const pull = 2.16 / CAM_SMOOTH_MS;
     const most = [CAM_ACCEL_ZOOM / 1e6, (CAM_ACCEL * now.w) / 1e6, (CAM_ACCEL * now.w) / 1e6];
     for (let left = dt; left > 0; left -= 4) {
@@ -4884,8 +5086,8 @@
       }
     }
     now.z = Math.max(1, now.axes[0].p);
-    now.tx = clamp(now.axes[1].p, now.w - now.z * now.w, 0);
-    now.ty = clamp(now.axes[2].p, now.h - now.z * now.h, 0);
+    now.tx = clamp(markX - now.z * now.axes[1].p, now.w - now.z * now.w, 0);
+    now.ty = clamp(markY - now.z * now.axes[2].p, now.h - now.z * now.h, 0);
     if (zoomTo <= 1.0005 && now.z < 1.0002) {
       st.camNow = null;
       return false;
@@ -5073,7 +5275,7 @@
       depth.belt = depth.bay && depth.bay.querySelector('.bos-bombsquad-treadmill');     // (what the belt, the game's and this script's, runs in)
     }
     const amount = Math.max(0, Math.min(1, (now.z - 1) / (WINDUP_ZOOM - 1)));
-    now.u = Math.pow(amount, CAM_APPROACH) / CAM_NEAR_PX;
+    now.u = (Math.pow(amount, CAM_APPROACH) / CAM_NEAR_PX) * (1 + WINDUP_BREATH_DOLLY * (now.breath || 0));
     const layer = (deep) => seen(now, deep);
     // Where a layer's own box sits in the play area is measured once (before
     // anything has been moved), so that it can be scaled about the play
@@ -5257,6 +5459,7 @@
     if (fx.nearest) place(fx.nearest.canvas, layer(DEPTH_NEAR_PX), false);
     // (The smoke's puffs are moved one by one as they are drawn: see updateSmoke. It is soft as it is.)
     st.camU = now.u;
+    st.camTurn = Math.pow(amount, CAM_APPROACH) / CAM_NEAR_PX;
     // (How far to the side of the bomb it is on the camera stands: see updateParade.)
     st.camOff = (now.w / 2 - now.tx) / now.z - (now.bx === undefined ? now.w / 2 : now.bx);
   }
@@ -5265,6 +5468,7 @@
     st.depth = null;
     st.beltTilt = '';
     st.camU = 0;
+    st.camTurn = 0;
     if (!depth) return;
     for (const el of depth.at.keys()) {
       el.style.transformOrigin = '';
@@ -5388,6 +5592,52 @@
         if (veil.style.top !== top) veil.style.top = top;
       }
     }
+    // The edges of the picture darken around the bomb as the camera goes in
+    // on it: by how far in the camera is, and further for the bomb's last
+    // breath. Over everything, the top bar included: it is the lens that is
+    // dark at its edges, not the scene.
+    {
+      const eye = st.camNow;
+      // (Let go quickly once the bomb has gone: the blast is not seen through it.)
+      st.vigOn = (st.vigOn || 0) + ((st.vignette ? 1 : 0) - (st.vigOn || 0)) * (st.vignette ? 1 : 0.3);
+      const inAmount = eye ? Math.max(0, Math.min(1, (eye.z - 1) / (WINDUP_ZOOM - 1))) : 0;
+      const edges = eye ? WINDUP_DARKEN * (1 - Math.pow(1 - inAmount, 2)) * st.vigOn : 0;
+      const closer = eye ? WINDUP_BREATH_DARKEN * (eye.breath || 0) * st.vigOn : 0;
+      let vig = st.vig;
+      if (floor && edges + closer > 0.004) {
+        const w = floor.clientWidth;
+        const h = floor.clientHeight;
+        if (!vig || !vig.el.isConnected || vig.w !== w || vig.h !== h) {
+          if (vig) vig.el.remove();
+          const el = document.createElement('div');
+          el.className = 'bsf-vignette';
+          el.style.cssText = 'position:absolute;inset:0;z-index:37;pointer-events:none;overflow:hidden';
+          const reach = Math.hypot(w, h);
+          const sheet = (stops) => {
+            const one = document.createElement('div');
+            // (Three times the picture each way, the clear middle of it slid onto the bomb.)
+            one.style.cssText = `position:absolute;left:${-w}px;top:${-h}px;width:${w * 3}px;height:${h * 3}px;opacity:0;` +
+              `background:radial-gradient(circle ${(reach * 0.9).toFixed(0)}px at 50% 50%, ${stops})`;
+            el.appendChild(one);
+            return one;
+          };
+          vig = st.vig = { el, w, h, shown: true,
+            edges: sheet('rgba(0,0,0,0) 10%, rgba(0,0,0,1) 100%'),
+            closer: sheet('rgba(0,0,0,0) 10%, rgba(0,0,0,0.45) 50%, rgba(0,0,0,1) 100%') };
+          floor.appendChild(el);
+        }
+        if (!vig.shown) vig.el.style.display = '';
+        vig.shown = true;
+        const move = `translate3d(${(eye.tx + eye.z * (eye.bx === undefined ? w / 2 : eye.bx) - w / 2).toFixed(1)}px,${(eye.ty + eye.z * (eye.by === undefined ? h * 0.78 : eye.by) - h / 2).toFixed(1)}px,0)`;
+        vig.edges.style.transform = move;
+        vig.closer.style.transform = move;
+        vig.edges.style.opacity = edges.toFixed(3);
+        vig.closer.style.opacity = closer.toFixed(3);
+      } else if (vig && vig.shown) {
+        vig.shown = false;
+        vig.el.style.display = 'none';
+      }
+    }
     let filter = invert;
     if (st.camNow) applyDepth(st, st.camNow);
     else if (st.depth) clearDepth(st);
@@ -5400,7 +5650,7 @@
       // (Never left out to save work: making the effects cheaper only ever makes them coarser.)
       st.lensOk = true;
     }
-    const bend = LENS_BULGE > 0 && st.camNow && st.lensOk && !skipping.has('lens') ? st.camU * CAM_NEAR_PX : 0;
+    const bend = LENS_BULGE > 0 && st.camNow && st.lensOk && !skipping.has('lens') ? st.camU * CAM_NEAR_PX * (1 + WINDUP_BREATH_LENS * (st.camNow.breath || 0)) : 0;
     if (bend > 0.01) {
       const lens = lensFilter(st, bend);
       if (lens) filter = filter ? `${filter} ${lens}` : lens;
